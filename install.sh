@@ -3,12 +3,29 @@
 # ==============================================================================
 # Script d'installation — Toolé
 # Transfert de fichiers P2P chiffré (Rust + Tauri v2 + QUIC/TLS 1.3)
+#
+# Usage :
+#   ./install.sh                          dernière release
+#   ./install.sh v1.2.0                   release précise
+#   ./install.sh --download-only          télécharge uniquement (aucun sudo)
+#   ./install.sh --download-only v1.2.0   idem, release précise
+#
+# Codes de sortie :
+#   0 = succès · 1 = erreur · 2 = paquet téléchargé mais sudo indisponible
 # ==============================================================================
 GITHUB_REPO="TOS-team/Toole"
 APP_NAME="Toole"               # ⚠️ À vérifier : nom exact de l'asset (.deb/.dmg/.AppImage) produit par la CI Tauri
 BIN_NAME="toole"               # Nom de la commande finale installée (minuscule, convention Linux/AUR)
-VERSION="${1:-latest}"         # Usage : ./install-toole.sh v1.2.0  (sinon = dernière release)
 # ==============================================================================
+
+VERSION="latest"
+DOWNLOAD_ONLY=0
+for arg in "$@"; do
+    case "$arg" in
+        --download-only) DOWNLOAD_ONLY=1 ;;
+        *) VERSION="$arg" ;;
+    esac
+done
 
 set -euo pipefail
 
@@ -18,11 +35,114 @@ BLUE='\033[0;34m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
+TMP_DIR=""
+MOUNT_VOLUME=""
+KEEPALIVE_PID=""
+SUDO=""
+
+fail() {
+    echo -e "${RED}$1${NC}" >&2
+    shift || true
+    for msg in "$@"; do
+        echo -e "   $msg" >&2
+    done
+    exit 1
+}
+
+cleanup() {
+    if [ -n "$KEEPALIVE_PID" ]; then
+        kill "$KEEPALIVE_PID" 2>/dev/null || true
+        KEEPALIVE_PID=""
+    fi
+    if [ -n "$MOUNT_VOLUME" ]; then
+        hdiutil detach "$MOUNT_VOLUME" -quiet 2>/dev/null || true
+        MOUNT_VOLUME=""
+    fi
+    if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+        rm -rf "$TMP_DIR"
+        TMP_DIR=""
+    fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Conserve le fichier téléchargé hors de TMP_DIR (supprimé au exit).
+preserve_file() {
+    if [ -z "${FILE_NAME:-}" ] || [ ! -f "${TMP_DIR:-}/${FILE_NAME:-}" ]; then
+        return 0
+    fi
+    local dest
+    if [ -d "$HOME/Downloads" ]; then
+        dest="$HOME/Downloads/$(basename "$FILE_NAME")"
+    else
+        dest="$PWD/$(basename "$FILE_NAME")"
+    fi
+    if cp "$TMP_DIR/$FILE_NAME" "$dest"; then
+        echo -e "   📦 Fichier conservé : ${dest}"
+        if [ "$DOWNLOAD_ONLY" -eq 0 ]; then
+            echo "   Installation manuelle possible :"
+            case "$FILE_NAME" in
+                *.deb)     echo "      sudo apt-get install -y \"$dest\"" ;;
+                *.rpm)     echo "      sudo dnf install -y \"$dest\"" ;;
+                *.AppImage) echo "      chmod +x \"$dest\" && mv \"$dest\" ~/.local/bin/$BIN_NAME" ;;
+                *.dmg)     echo "      open \"$dest\"" ;;
+            esac
+        fi
+    fi
+}
+
+# Maintient le cache sudo valide pendant les installs longues.
+start_sudo_keepalive() {
+    ( while sudo -n true 2>/dev/null; do sleep 45; done ) &
+    KEEPALIVE_PID=$!
+}
+
+# Pré-authentifie sudo AVANT toute opération privilégiée, pour ne jamais
+# échouer au milieu d'une installation. Sans terminal interactif : échec
+# propre (exit 2) avec conservation du paquet téléchargé.
+ensure_sudo() {
+    if [ "$(id -u)" -eq 0 ]; then
+        SUDO=""
+        return 0
+    fi
+
+    if ! command -v sudo >/dev/null 2>&1; then
+        preserve_file
+        fail "sudo est introuvable sur ce système." \
+             "Relancez le script en root."
+    fi
+
+    if sudo -n true 2>/dev/null; then
+        SUDO="sudo"
+        start_sudo_keepalive
+        return 0
+    fi
+
+    if [ -t 0 ] && [ -t 1 ]; then
+        echo -e "${YELLOW}Authentification requise (mot de passe sudo)...${NC}"
+        if sudo -v; then
+            SUDO="sudo"
+            start_sudo_keepalive
+            return 0
+        fi
+        preserve_file
+        fail "Authentification sudo refusée."
+    fi
+
+    preserve_file
+    echo -e "${RED}sudo demande un mot de passe, mais aucun terminal interactif n'est disponible.${NC}" >&2
+    echo "   Solutions :" >&2
+    echo "   1. Relancez ./install.sh depuis un terminal (vous pourrez saisir le mot de passe)." >&2
+    echo "   2. Pré-authentifiez sudo puis relancez : sudo -v && ./install.sh" >&2
+    exit 2
+}
+
 echo -e "${BLUE}=== Installation de $APP_NAME ===${NC}"
 
 if ! command -v curl &> /dev/null; then
-    echo -e "${RED}Erreur : 'curl' est requis pour ce script.${NC}"
-    exit 1
+    fail "'curl' est requis pour ce script." "Debian/Ubuntu : sudo apt install curl · Arch : sudo pacman -S curl"
 fi
 
 OS="$(uname -s)"
@@ -56,19 +176,54 @@ else
 fi
 
 echo -e "Recherche de la release ($VERSION) sur GitHub..."
-RELEASE_JSON="$(curl -fsSL "$RELEASE_API")" || {
-    echo -e "${RED}Erreur : impossible de récupérer la release ($VERSION) pour $GITHUB_REPO.${NC}"
-    exit 1
+RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 "$RELEASE_API")" || {
+    fail "Impossible de récupérer la release ($VERSION) pour $GITHUB_REPO." \
+         "Vérifiez votre connexion, ou un rate limit GitHub (403)." \
+         "Vous pouvez aussi spécifier une version : ./install.sh v1.2.0"
 }
-DOWNLOAD_URLS="$(echo "$RELEASE_JSON" | grep "browser_download_url")"
+# pipefail : grep sans correspondance ne doit pas tuer le script avant le test [ -z ]
+DOWNLOAD_URLS="$(echo "$RELEASE_JSON" | grep "browser_download_url" || true)"
 
 if [ -z "$DOWNLOAD_URLS" ]; then
-    echo -e "${RED}Erreur : aucun asset trouvé pour cette release.${NC}"
-    exit 1
+    fail "Aucun asset trouvé pour cette release ($VERSION)." \
+         "Release peut-être sans binaire publié ?"
 fi
 
+# --- Sélection d'un asset par extension, avec liste claire si absent ---
+# resolve_asset : met ASSET_URL à "" si absent (sans quitter le script).
+resolve_asset() {
+    ASSET_URL="$(echo "$DOWNLOAD_URLS" | grep -i "$1" | head -n 1 | cut -d '"' -f 4 || true)"
+}
+
+# select_asset : comme resolve_asset, mais liste les assets et quitte si absent.
+select_asset() {
+    local pattern="$1"
+    local label="${2:-asset}"
+    resolve_asset "$pattern"
+    if [ -z "$ASSET_URL" ]; then
+        echo -e "${RED}Aucun asset $label disponible pour cette release.${NC}" >&2
+        echo "   Assets disponibles :" >&2
+        echo "$DOWNLOAD_URLS" | cut -d '"' -f 4 | while IFS= read -r u; do
+            echo "   - $(basename "$u")" >&2
+        done
+        exit 1
+    fi
+}
+
+# Téléchargement avec retry + vérification que le fichier n'est pas vide.
+download_asset() {
+    local label="$1"
+    echo -e "Téléchargement $label..."
+    curl -fsSL --retry 3 --retry-delay 2 -o "$FILE_NAME" "$ASSET_URL" \
+        || fail "Échec du téléchargement de $(basename "$ASSET_URL") après 3 tentatives." \
+                "URL : $ASSET_URL"
+    if [ ! -s "$FILE_NAME" ]; then
+        fail "Le fichier téléchargé est vide : $FILE_NAME"
+    fi
+    verify_checksum "$FILE_NAME"
+}
+
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
 cd "$TMP_DIR"
 
 # Vérifie le SHA-256 du fichier téléchargé, si un fichier de somme est publié
@@ -77,7 +232,7 @@ cd "$TMP_DIR"
 verify_checksum() {
     local file_name="$1"
     local checksum_url
-    checksum_url=$(echo "$DOWNLOAD_URLS" | grep -i "${file_name}.sha256\"" | head -n 1 | cut -d '"' -f 4)
+    checksum_url=$(echo "$DOWNLOAD_URLS" | grep -i "${file_name}.sha256\"" | head -n 1 | cut -d '"' -f 4 || true)
     if [ -n "$checksum_url" ]; then
         curl -fsSL -o "${file_name}.sha256" "$checksum_url"
         echo -e "Vérification de l'intégrité (SHA-256)..."
@@ -86,53 +241,63 @@ verify_checksum() {
         if command -v sha256sum &> /dev/null; then
             echo "$expected  $file_name" | sha256sum -c - \
                 && echo -e "${GREEN}Intégrité vérifiée.${NC}" \
-                || { echo -e "${RED}Échec de la vérification SHA-256.${NC}"; exit 1; }
+                || fail "Échec de la vérification SHA-256 du paquet."
         elif command -v shasum &> /dev/null; then
             echo "$expected  $file_name" | shasum -a 256 -c - \
                 && echo -e "${GREEN}Intégrité vérifiée.${NC}" \
-                || { echo -e "${RED}Échec de la vérification SHA-256.${NC}"; exit 1; }
+                || fail "Échec de la vérification SHA-256 du paquet."
         fi
+    fi
+}
+
+# Termine proprement après un téléchargement réussi en mode --download-only.
+finish_if_download_only() {
+    if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
+        echo -e "${YELLOW}Mode --download-only : installation ignorée.${NC}"
+        preserve_file
+        echo -e "${GREEN}=== Téléchargement terminé ! ===${NC}"
+        exit 0
     fi
 }
 
 case "$OS" in
     Linux*)
         if [[ "$ARCH" != "x86_64" && "$ARCH" != "aarch64" ]]; then
-            echo -e "${RED}Attention : les binaires Linux sont fournis pour x86_64/aarch64. Ton architecture est $ARCH.${NC}"
+            echo -e "${YELLOW}Attention : les binaires Linux sont fournis pour x86_64/aarch64. Ton architecture est $ARCH.${NC}"
         fi
 
         if [[ "$OS_ID" == "ubuntu" || "$OS_ID" == "debian" || "$OS_ID" == "linuxmint" || "$OS_ID" == "pop" ]]; then
             echo -e "${BLUE}Système Debian/Ubuntu détecté.${NC}"
-            ASSET_URL=$(echo "$DOWNLOAD_URLS" | grep -i "\.deb\"" | head -n 1 | cut -d '"' -f 4)
+            select_asset '.deb"' 'paquet .deb'
             FILE_NAME="${APP_NAME}.deb"
+            download_asset "du paquet .deb"
+            finish_if_download_only
 
-            echo -e "Téléchargement du paquet .deb..."
-            curl -fL -o "$FILE_NAME" "$ASSET_URL"
-            verify_checksum "$FILE_NAME"
-
+            ensure_sudo
             echo -e "Installation (les droits sudo seront demandés)..."
-            sudo apt-get install -y "./$FILE_NAME"
+            $SUDO apt-get install -y "./$FILE_NAME" \
+                || fail "Échec de l'installation du paquet .deb." \
+                        "Essayez : sudo apt-get install -f -y puis relancez."
 
         elif [[ "$OS_ID" == "fedora" || "$OS_ID" == "rhel" || "$OS_ID" == "centos" ]]; then
             echo -e "${BLUE}Système Fedora/RHEL détecté.${NC}"
-            ASSET_URL=$(echo "$DOWNLOAD_URLS" | grep -i "\.rpm\"" | head -n 1 | cut -d '"' -f 4)
+            select_asset '.rpm"' 'paquet .rpm'
             FILE_NAME="${APP_NAME}.rpm"
+            download_asset "du paquet .rpm"
+            finish_if_download_only
 
-            echo -e "Téléchargement du paquet .rpm..."
-            curl -fL -o "$FILE_NAME" "$ASSET_URL"
-            verify_checksum "$FILE_NAME"
-
+            ensure_sudo
             echo -e "Installation (les droits sudo seront demandés)..."
-            sudo dnf install -y "./$FILE_NAME"
+            $SUDO dnf install -y "./$FILE_NAME" \
+                || fail "Échec de l'installation du paquet .rpm via dnf." \
+                        "Essayez : sudo yum install -y ./$FILE_NAME"
 
         else
             echo -e "${BLUE}Système Linux générique détecté (utilisation de l'AppImage).${NC}"
-            ASSET_URL=$(echo "$DOWNLOAD_URLS" | grep -i "\.AppImage\"" | head -n 1 | cut -d '"' -f 4)
+            select_asset '.AppImage"' 'AppImage'
             FILE_NAME="${APP_NAME}.AppImage"
-
-            echo -e "Téléchargement de l'AppImage..."
-            curl -fL -o "$FILE_NAME" "$ASSET_URL"
-            verify_checksum "$FILE_NAME"
+            download_asset "de l'AppImage"
+            finish_if_download_only
 
             echo -e "Configuration des permissions et déplacement..."
             chmod +x "$FILE_NAME"
@@ -150,42 +315,47 @@ case "$OS" in
 
     Darwin*)
         echo -e "${BLUE}Système macOS détecté.${NC}"
-        ASSET_URL=$(echo "$DOWNLOAD_URLS" | grep -i "\.dmg\"" | head -n 1 | cut -d '"' -f 4)
+        select_asset '.dmg"' '.dmg'
         FILE_NAME="${APP_NAME}.dmg"
-
-        echo -e "Téléchargement du .dmg..."
-        curl -fL -o "$FILE_NAME" "$ASSET_URL"
-        verify_checksum "$FILE_NAME"
+        download_asset "du .dmg"
+        finish_if_download_only
 
         echo -e "Montage de l'image disque..."
-        VOLUME=$(hdiutil attach -nobrowse "$FILE_NAME" | grep Volumes | awk -F '\t' '{print $NF}')
+        VOLUME="$(hdiutil attach -nobrowse "$FILE_NAME" | grep Volumes | awk -F '\t' '{print $NF}' || true)"
+        if [ -z "$VOLUME" ]; then
+            fail "Échec du montage du .dmg."
+        fi
+        MOUNT_VOLUME="$VOLUME"
 
+        ensure_sudo
         echo -e "Copie de l'application dans /Applications (les droits admin peuvent être demandés)..."
-        sudo cp -R "$VOLUME/$APP_NAME.app" /Applications/
+        $SUDO cp -R "$VOLUME/$APP_NAME.app" /Applications/ \
+            || fail "Copie dans /Applications impossible."
 
         echo -e "Démontage de l'image..."
-        hdiutil detach "$VOLUME" -quiet
+        hdiutil detach "$VOLUME" -quiet || true
+        MOUNT_VOLUME=""
         ;;
 
     MINGW*|MSYS*|CYGWIN*)
         echo -e "${YELLOW}Windows détecté (environnement $OS).${NC}"
-        ASSET_URL=$(echo "$DOWNLOAD_URLS" | grep -i "\.msi\"" | head -n 1 | cut -d '"' -f 4)
-        if [ -z "$ASSET_URL" ]; then
-            ASSET_URL=$(echo "$DOWNLOAD_URLS" | grep -i "\.exe\"" | head -n 1 | cut -d '"' -f 4)
+        resolve_asset '.msi"'
+        if [[ "$ASSET_URL" == *.msi ]]; then
+            FILE_NAME="${APP_NAME}-setup.msi"
+        else
+            # Fallback : l'asset .exe (ex. x64-setup.exe)
+            select_asset '.exe"' "installeur Windows (.exe)"
+            FILE_NAME="${APP_NAME}-setup.exe"
         fi
-        FILE_NAME="${APP_NAME}-setup.msi"
-
-        echo -e "Téléchargement de l'installeur Windows..."
-        curl -fL -o "$FILE_NAME" "$ASSET_URL"
-        verify_checksum "$FILE_NAME"
+        download_asset "de l'installeur Windows"
+        finish_if_download_only
 
         echo -e "${YELLOW}Lancement de l'installeur (une fenêtre va s'ouvrir)...${NC}"
         cmd.exe /c start "" "$(pwd -W 2>/dev/null || pwd)/$FILE_NAME"
         ;;
 
     *)
-        echo -e "${RED}Système d'exploitation non supporté : $OS${NC}"
-        exit 1
+        fail "Système d'exploitation non supporté : $OS"
         ;;
 esac
 

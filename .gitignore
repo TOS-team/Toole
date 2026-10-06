@@ -17,5 +17,9 @@ Thumbs.db
 .vscode/
 Cargo.lock
 
+# lockfiles npm accidentels (racine et desktop-app n'ont pas de package.json)
+/package-lock.json
+/desktop-app/package-lock.json
+
 # comptes de service Firebase (secrets, jamais à committer)
 *firebase-adminsdk*.json
