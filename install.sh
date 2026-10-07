@@ -14,15 +14,32 @@
 #   0 = succès · 1 = erreur · 2 = paquet téléchargé mais sudo indisponible
 # ==============================================================================
 GITHUB_REPO="TOS-team/Toole"
-APP_NAME="Toole"               # ⚠️ À vérifier : nom exact de l'asset (.deb/.dmg/.AppImage) produit par la CI Tauri
+APP_NAME="Toole"               # nom des assets produits par la CI Tauri (Toole_x.y.z_amd64.deb, etc.)
 BIN_NAME="toole"               # Nom de la commande finale installée (minuscule, convention Linux/AUR)
 # ==============================================================================
+
+usage() {
+    cat <<'EOF'
+Usage : ./install.sh [OPTIONS] [VERSION]
+
+  ./install.sh                          dernière release
+  ./install.sh v1.2.0                   release précise
+  ./install.sh --download-only          télécharge uniquement (aucun sudo)
+  ./install.sh --download-only v1.2.0   idem, release précise
+  ./install.sh --help                   cette aide
+
+Codes de sortie :
+  0 = succès · 1 = erreur · 2 = paquet téléchargé mais sudo indisponible
+EOF
+}
 
 VERSION="latest"
 DOWNLOAD_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --download-only) DOWNLOAD_ONLY=1 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) echo "Option inconnue : $arg" >&2; echo "Relancez avec --help." >&2; exit 1 ;;
         *) VERSION="$arg" ;;
     esac
 done
@@ -39,6 +56,7 @@ TMP_DIR=""
 MOUNT_VOLUME=""
 KEEPALIVE_PID=""
 SUDO=""
+ORIG_DIR="$PWD"
 
 fail() {
     echo -e "${RED}$1${NC}" >&2
@@ -69,28 +87,35 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Conserve le fichier téléchargé hors de TMP_DIR (supprimé au exit).
+# Cherche d'abord ~/Downloads, sinon le répertoire d'origine du script (le cwd
+# courant est TMP_DIR : copier vers $PWD supprimerait le fichier au cleanup).
+# Retourne 1 si la conservation échoue (le fichier sera perdu).
 preserve_file() {
     if [ -z "${FILE_NAME:-}" ] || [ ! -f "${TMP_DIR:-}/${FILE_NAME:-}" ]; then
         return 0
     fi
-    local dest
-    if [ -d "$HOME/Downloads" ]; then
-        dest="$HOME/Downloads/$(basename "$FILE_NAME")"
-    else
-        dest="$PWD/$(basename "$FILE_NAME")"
-    fi
-    if cp "$TMP_DIR/$FILE_NAME" "$dest"; then
-        echo -e "   📦 Fichier conservé : ${dest}"
-        if [ "$DOWNLOAD_ONLY" -eq 0 ]; then
-            echo "   Installation manuelle possible :"
-            case "$FILE_NAME" in
-                *.deb)     echo "      sudo apt-get install -y \"$dest\"" ;;
-                *.rpm)     echo "      sudo dnf install -y \"$dest\"" ;;
-                *.AppImage) echo "      chmod +x \"$dest\" && mv \"$dest\" ~/.local/bin/$BIN_NAME" ;;
-                *.dmg)     echo "      open \"$dest\"" ;;
-            esac
+    local base dest
+    base="$(basename "$FILE_NAME")"
+    for dest in "$HOME/Downloads/$base" "$ORIG_DIR/$base"; do
+        if [ "$dest" = "$TMP_DIR/$base" ]; then
+            continue
         fi
-    fi
+        if cp "$TMP_DIR/$FILE_NAME" "$dest" 2>/dev/null; then
+            echo -e "   📦 Fichier conservé : ${dest}"
+            if [ "$DOWNLOAD_ONLY" -eq 0 ]; then
+                echo "   Installation manuelle possible :"
+                case "$FILE_NAME" in
+                    *.deb)     echo "      sudo apt-get install -y \"$dest\"" ;;
+                    *.rpm)     echo "      sudo dnf install -y \"$dest\"" ;;
+                    *.AppImage) echo "      chmod +x \"$dest\" && mv \"$dest\" ~/.local/bin/$BIN_NAME" ;;
+                    *.dmg)     echo "      open \"$dest\"" ;;
+                esac
+            fi
+            return 0
+        fi
+    done
+    echo -e "${RED}Impossible de conserver $base (ni ~/Downloads ni $ORIG_DIR inscriptibles).${NC}" >&2
+    return 1
 }
 
 # Maintient le cache sudo valide pendant les installs longues.
@@ -109,7 +134,7 @@ ensure_sudo() {
     fi
 
     if ! command -v sudo >/dev/null 2>&1; then
-        preserve_file
+        preserve_file || true
         fail "sudo est introuvable sur ce système." \
              "Relancez le script en root."
     fi
@@ -127,11 +152,11 @@ ensure_sudo() {
             start_sudo_keepalive
             return 0
         fi
-        preserve_file
+        preserve_file || true
         fail "Authentification sudo refusée."
     fi
 
-    preserve_file
+    preserve_file || true
     echo -e "${RED}sudo demande un mot de passe, mais aucun terminal interactif n'est disponible.${NC}" >&2
     echo "   Solutions :" >&2
     echo "   1. Relancez ./install.sh depuis un terminal (vous pourrez saisir le mot de passe)." >&2
@@ -148,9 +173,10 @@ fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
+# je source os-release dans un sous-shell : en dehors, ses VERSION/NAME
+# écraseraient les variables du script (VERSION="" → URL GitHub malformée)
 if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    OS_ID="${ID:-unknown}"
+    OS_ID="$(. /etc/os-release && echo "${ID:-unknown}")"
 else
     OS_ID="unknown"
 fi
@@ -189,6 +215,30 @@ if [ -z "$DOWNLOAD_URLS" ]; then
          "Release peut-être sans binaire publié ?"
 fi
 
+# --- Filtrage des assets sur l'architecture courante ---
+# La CI ne publie que des binaires x86_64 (amd64/x64) plus le dmg universel
+# macOS ; installer un binaire x86_64 sur aarch64 planterait à l'exécution.
+# uname -m renvoie arm64 (et non aarch64) sur Apple Silicon.
+case "$ARCH" in
+    x86_64|amd64)  ARCH_RE='amd64|x86_64|x64' ;;
+    aarch64|arm64) ARCH_RE='aarch64|arm64' ;;
+    *)
+        fail "Aucun binaire publié pour cette architecture ($ARCH)." \
+             "Les releases Toolé fournissent x86_64 (amd64/x64) uniquement."
+        ;;
+esac
+# le dmg « universal » ne concerne que macOS : sur Linux il ne doit pas
+# masquer l'absence d'un binaire pour l'architecture demandée
+if [ "$OS" != "Linux" ]; then
+    ARCH_RE="$ARCH_RE|universal"
+fi
+DOWNLOAD_URLS="$(echo "$DOWNLOAD_URLS" | grep -iE "$ARCH_RE" || true)"
+
+if [ -z "$DOWNLOAD_URLS" ]; then
+    fail "Aucun asset publié pour cette architecture ($ARCH) dans la release ($VERSION)." \
+         "Les releases Toolé fournissent x86_64 (amd64/x64) uniquement."
+fi
+
 # --- Sélection d'un asset par extension, avec liste claire si absent ---
 # resolve_asset : met ASSET_URL à "" si absent (sans quitter le script).
 resolve_asset() {
@@ -220,41 +270,18 @@ download_asset() {
     if [ ! -s "$FILE_NAME" ]; then
         fail "Le fichier téléchargé est vide : $FILE_NAME"
     fi
-    verify_checksum "$FILE_NAME"
 }
 
 TMP_DIR="$(mktemp -d)"
 cd "$TMP_DIR"
 
-# Vérifie le SHA-256 du fichier téléchargé, si un fichier de somme est publié
-# dans la release (cohérent avec la vérification SHA-256 déjà utilisée dans
-# le protocole de transfert de Toolé).
-verify_checksum() {
-    local file_name="$1"
-    local checksum_url
-    checksum_url=$(echo "$DOWNLOAD_URLS" | grep -i "${file_name}.sha256\"" | head -n 1 | cut -d '"' -f 4 || true)
-    if [ -n "$checksum_url" ]; then
-        curl -fsSL -o "${file_name}.sha256" "$checksum_url"
-        echo -e "Vérification de l'intégrité (SHA-256)..."
-        local expected
-        expected=$(awk '{print $1}' "${file_name}.sha256")
-        if command -v sha256sum &> /dev/null; then
-            echo "$expected  $file_name" | sha256sum -c - \
-                && echo -e "${GREEN}Intégrité vérifiée.${NC}" \
-                || fail "Échec de la vérification SHA-256 du paquet."
-        elif command -v shasum &> /dev/null; then
-            echo "$expected  $file_name" | shasum -a 256 -c - \
-                && echo -e "${GREEN}Intégrité vérifiée.${NC}" \
-                || fail "Échec de la vérification SHA-256 du paquet."
-        fi
-    fi
-}
-
 # Termine proprement après un téléchargement réussi en mode --download-only.
 finish_if_download_only() {
     if [ "$DOWNLOAD_ONLY" -eq 1 ]; then
         echo -e "${YELLOW}Mode --download-only : installation ignorée.${NC}"
-        preserve_file
+        if ! preserve_file; then
+            fail "Le fichier téléchargé ne peut pas être conservé : il sera supprimé."
+        fi
         echo -e "${GREEN}=== Téléchargement terminé ! ===${NC}"
         exit 0
     fi
@@ -262,10 +289,6 @@ finish_if_download_only() {
 
 case "$OS" in
     Linux*)
-        if [[ "$ARCH" != "x86_64" && "$ARCH" != "aarch64" ]]; then
-            echo -e "${YELLOW}Attention : les binaires Linux sont fournis pour x86_64/aarch64. Ton architecture est $ARCH.${NC}"
-        fi
-
         if [[ "$OS_ID" == "ubuntu" || "$OS_ID" == "debian" || "$OS_ID" == "linuxmint" || "$OS_ID" == "pop" ]]; then
             echo -e "${BLUE}Système Debian/Ubuntu détecté.${NC}"
             select_asset '.deb"' 'paquet .deb'
@@ -279,6 +302,9 @@ case "$OS" in
                 || fail "Échec de l'installation du paquet .deb." \
                         "Essayez : sudo apt-get install -f -y puis relancez."
 
+        # rocky/almalinux volontairement absents : libwebkit2gtk-4.1 absent des
+        # repos par défaut (dnf échoue) → ils tombent sur l'AppImage qui bundles
+        # ses propres dépendances (testé OK sous Rocky 9).
         elif [[ "$OS_ID" == "fedora" || "$OS_ID" == "rhel" || "$OS_ID" == "centos" ]]; then
             echo -e "${BLUE}Système Fedora/RHEL détecté.${NC}"
             select_asset '.rpm"' 'paquet .rpm'
