@@ -31,11 +31,10 @@
 
 ## Pare-feu
 
-> Depuis la **v2.1**, `install.sh` ouvre automatiquement les ports
-> **58199/58200** (ufw si actif, sinon firewalld) et l'installeur Windows ajoute
-> la règle `Toolé UDP` quand il est lancé avec les droits admin. Si un pare-feu
-> bloque encore, Toolé affiche **une bannière** dans l'application avec les
-> commandes à exécuter.
+> L'installeur Windows ajoute la règle `Toolé UDP` quand il est lancé avec les
+> droits admin. Sous Linux, `install.sh` **n'ouvre pas** les ports : Toolé
+> détecte ufw/firewalld et affiche **une bannière** dans l'application avec les
+> commandes à exécuter (cf. plus bas).
 
 ### Windows
 

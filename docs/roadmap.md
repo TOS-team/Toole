@@ -38,7 +38,7 @@
 | `add_peer` — ajout manuel d'un pair par IPv4 privée | ✅ |
 | `check_firewall` — détection pare-feu + bannière (ufw/firewalld/netsh) | ✅ |
 | `nsis-hooks.nsh` — règle pare-feu Windows à l'installation | ✅ |
-| `install.sh` — ouverture auto ufw/firewalld | ✅ |
+| `install.sh` — ouverture auto ufw/firewalld | ❌ retiré (bannière `check_firewall` seule) |
 
 ---
 
