@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Toolé",
+  "productName": "Toole",
   "mainBinaryName": "toole",
   "version": "2.1.2",
   "identifier": "com.Tos-team.toole",
