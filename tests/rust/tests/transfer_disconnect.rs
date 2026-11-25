@@ -45,7 +45,10 @@ async fn should_signal_erreur_quand_le_recepteur_disparait() {
         // flux du premier fichier : je lis les métadonnées puis un morceau
         let (mut fsend, mut frecv) = connecting.accept_bi().await.unwrap();
         let _meta: Metadata = read_json_line(&mut frecv).await.unwrap();
-        fsend.write_all(&[ACK]).await.unwrap();
+        // réponse métadonnées : statut + offset de reprise (0 ici)
+        let mut ack = [0u8; 9];
+        ack[0] = ACK;
+        fsend.write_all(&ack).await.unwrap();
         let mut len_buf = [0u8; 4];
         let _ = frecv.read_exact(&mut len_buf).await;
         let mut data = [0u8; 1];
