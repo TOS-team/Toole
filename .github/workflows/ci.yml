@@ -1,0 +1,109 @@
+# je verifie chaque modification : formatage, lint et tests Rust, puis un
+# build Windows de release pour m'assurer que le CRT statique est bien utilisé.
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: j'installe rust stable avec rustfmt et clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: je cache les builds rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: je recupere les dependances systeme Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xdg-utils libgtk-3-dev
+
+      - name: je verifie le formatage
+        run: cargo fmt --all -- --check
+
+      # le crate Tauri lit le dossier de build du frontend au moment de la
+      # compilation de generate_context!, je le construis donc avant clippy
+      - name: je configure node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: desktop-app/ui/package-lock.json
+
+      - name: je construis le frontend
+        working-directory: desktop-app/ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: je lance clippy sans avertissement
+        run: cargo clippy -p toole_core -p toole_tests --all-targets -- -D warnings
+
+      # CI est défini : les tests de découverte se sautent, les tests de
+      # transfert loopback restent actifs
+      - name: je lance les tests Rust
+        run: cargo test -p toole_tests
+
+  windows-crt:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: j'installe rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: je cache les builds rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: je configure node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: desktop-app/ui/package-lock.json
+
+      - name: je construis le frontend
+        working-directory: desktop-app/ui
+        run: |
+          npm ci
+          npm run build
+
+      # .cargo/config.toml impose +crt-static : l'exécutable ne doit plus
+      # dépendre de VCRUNTIME140*.dll (cause de l'échec au lancement)
+      - name: je construis l'application en release
+        run: cargo build --release -p app
+
+      - name: je verifie les dependances du binaire
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin introuvable" }
+
+          $deps = & $dumpbin.FullName /dependents target\release\app.exe
+          $deps | Write-Output
+          if ($deps -match "VCRUNTIME140") {
+            Write-Error "le binaire depend encore du CRT dynamique (VCRUNTIME140)"
+            exit 1
+          }
