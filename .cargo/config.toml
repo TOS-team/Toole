@@ -1,0 +1,8 @@
+# je fige le CRT statique pour Windows : l'installeur NSIS n'embarque pas le
+# redistribuable Visual C++ et l'exe doit rester autonome (sinon il reclame
+# VCRUNTIME140_1.dll sur une machine Windows fraichement installee)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
