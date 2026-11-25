@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Error as IoError;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -40,6 +40,12 @@ pub struct BatchHeader {
 }
 
 const CHUNK_SIZE: usize = 1_048_576; // 1 Mo
+/// taille maximale d'une ligne JSON (métadonnées, en-tête de lot) : au-delà,
+/// le pair est bogué ou malveillant et je refuse avant d'allouer sans borne
+const MAX_JSON_LINE: usize = 1_048_576;
+/// délai applicatif maximal sans progression sur une lecture/écriture réseau :
+/// le keep-alive QUIC ne suffit pas si l'application du pair est figée
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ACK: u8 = 0x01;
 const COMPLETE: u8 = 0x02;
 /// réponse du récepteur pour refuser le transfert à la demande d'acceptation
@@ -197,6 +203,59 @@ pub fn io_err<E: std::fmt::Display>(e: E) -> ToolError {
     IoError::other(e.to_string()).into()
 }
 
+/// je construis le chemin de destination à partir d'un chemin relatif fourni
+/// par le pair : uniquement des composants normaux, jamais de racine, de `..`,
+/// de préfixe Windows ni de flux NTFS. Sans ça, `../x` ou `C:\x` écrirait
+/// hors du dossier de réception.
+/// je borne chaque lecture réseau : un pair figé mais toujours connecté ne
+/// doit pas bloquer le transfert indéfiniment
+async fn read_exact_timeout(recv: &mut RecvStream, buf: &mut [u8]) -> Result<(), ToolError> {
+    match tokio::time::timeout(IO_TIMEOUT, recv.read_exact(buf)).await {
+        Ok(r) => r.map_err(quinn_to_err),
+        Err(_) => Err(io_err("delai reseau depasse (pair fige ?)")),
+    }
+}
+
+/// idem pour les écritures : la contre-pression QUIC peut bloquer
+/// indéfiniment si le récepteur n'absorbe plus les octets
+async fn write_all_timeout(send: &mut SendStream, buf: &[u8]) -> Result<(), ToolError> {
+    match tokio::time::timeout(IO_TIMEOUT, send.write_all(buf)).await {
+        Ok(r) => r.map_err(write_quinn_to_err),
+        Err(_) => Err(io_err("delai reseau depasse (pair fige ?)")),
+    }
+}
+
+pub fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, ToolError> {
+    if rel.trim().is_empty() {
+        return Err(io_err("chemin de fichier vide"));
+    }
+
+    let mut out = base.to_path_buf();
+    let mut components = 0;
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                // je refuse aussi les séparateurs et le « : » bruts : selon
+                // l'OS qui a produit le chemin, ils peuvent devenir un chemin
+                // absolu ou un flux alternatif une fois interprétés
+                if name.contains('\\') || name.contains(':') {
+                    return Err(io_err(format!("chemin refuse : {rel}")));
+                }
+                out.push(name.as_ref());
+                components += 1;
+            }
+            _ => return Err(io_err(format!("chemin refuse : {rel}"))),
+        }
+    }
+
+    if components == 0 {
+        return Err(io_err(format!("chemin refuse : {rel}")));
+    }
+
+    Ok(out)
+}
+
 pub async fn make_server_endpoint() -> Result<Endpoint, ToolError> {
     let (cert_pem, key_pem) = certificat().await?;
     let mut cert_reader = std::io::BufReader::new(cert_pem.as_bytes());
@@ -322,7 +381,7 @@ pub async fn handle_incoming_connection(
 
                     match decision {
                         Decision::Accepted => {
-                            send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+                            write_all_timeout(&mut send, &[ACK]).await?;
                             send.finish()?;
                             ui.show_progress_bar(&header.transfer_id);
                         }
@@ -333,7 +392,7 @@ pub async fn handle_incoming_connection(
                             // flux encore en transit, et l'émetteur notifierait
                             // « annulé » au lieu de « refusé ». C'est l'émetteur
                             // qui ferme, une fois le REFUSE lu.
-                            if send.write_all(&[REFUSE]).await.is_err() {
+                            if write_all_timeout(&mut send, &[REFUSE]).await.is_err() {
                                 // l'émetteur a déjà fermé (annulation pendant
                                 // l'attente) : le refus n'a plus de sens
                                 return Err(ToolError::RemoteCancel);
@@ -527,8 +586,10 @@ async fn receive_one(
     cancelled_by_peer: Arc<AtomicBool>,
 ) -> Result<(), ToolError> {
     let metadata = read_json_line::<Metadata>(&mut recv).await?;
-    let full_path = dest_dir.join(&metadata.rel_path);
-    let name = Path::new(&metadata.rel_path)
+    // je valide le chemin reçu avant tout create_dir_all / File::create :
+    // le pair ne doit jamais pouvoir sortir du dossier de réception
+    let full_path = safe_join(dest_dir, &metadata.rel_path)?;
+    let name = full_path
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| metadata.rel_path.clone());
@@ -554,29 +615,38 @@ async fn receive_one(
 
     if metadata.is_dir {
         fs::create_dir_all(&full_path).await?;
-        send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+        write_all_timeout(&mut send, &[ACK]).await?;
         send.finish()?;
         files.lock().unwrap_or_else(|e| e.into_inner()).push(name);
         return Ok(());
     }
 
     // Ack métadonnées
-    send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+    write_all_timeout(&mut send, &[ACK]).await?;
 
     let mut out_file = fs::File::create(&full_path).await?;
     let mut received: u64 = 0;
     let mut throttle = UiThrottle::new();
+    // je réutilise un tampon de taille bornée : un `len` lu sur le réseau ne
+    // doit jamais déclencher une allocation arbitraire (jusqu'à 4 Gio)
+    let mut data = vec![0u8; CHUNK_SIZE];
 
     let res: Result<(), ToolError> = async {
         while received < metadata.size {
             let mut len_buf = [0u8; 4];
-            recv.read_exact(&mut len_buf).await.map_err(quinn_to_err)?;
+            read_exact_timeout(&mut recv, &mut len_buf).await?;
             let len = u32::from_be_bytes(len_buf) as usize;
 
-            let mut data = vec![0u8; len];
-            recv.read_exact(&mut data).await.map_err(quinn_to_err)?;
+            if len == 0 || len > CHUNK_SIZE {
+                return Err(io_err(format!("bloc de taille invalide : {len}")));
+            }
+            if received + len as u64 > metadata.size {
+                return Err(io_err("bloc au-dela de la taille annoncee"));
+            }
 
-            out_file.write_all(&data).await?;
+            read_exact_timeout(&mut recv, &mut data[..len]).await?;
+
+            out_file.write_all(&data[..len]).await?;
             received += len as u64;
 
             // progression cote receveur, aluminee sur celle de l'emetteur
@@ -591,13 +661,13 @@ async fn receive_one(
 
         // Marqueur de complétion, puis ack final
         let mut complete = [0u8; 1];
-        recv.read_exact(&mut complete).await.map_err(quinn_to_err)?;
+        read_exact_timeout(&mut recv, &mut complete).await?;
         if complete[0] != COMPLETE {
             return Err(io_err(
                 "fin de fichier inattendue (protocole desynchronise)",
             ));
         }
-        send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+        write_all_timeout(&mut send, &[ACK]).await?;
 
         send.finish()?;
         Ok(())
@@ -629,11 +699,14 @@ pub async fn read_json_line<T: for<'de> Deserialize<'de>>(
     let mut byte = [0u8; 1];
 
     loop {
-        recv.read_exact(&mut byte).await.map_err(quinn_to_err)?;
+        read_exact_timeout(recv, &mut byte).await?;
         if byte[0] == b'\n' {
             break;
         }
         buf.push(byte[0]);
+        if buf.len() > MAX_JSON_LINE {
+            return Err(io_err("ligne JSON trop longue"));
+        }
     }
 
     serde_json::from_slice(&buf).map_err(io_err)
@@ -707,7 +780,7 @@ pub async fn send_entry(
         };
         write_json_line(&mut send, &metadata).await?;
         let mut ack = [0u8; 1];
-        recv.read_exact(&mut ack).await.map_err(quinn_to_err)?;
+        read_exact_timeout(&mut recv, &mut ack).await?;
         if ack[0] != ACK {
             return Err(io_err("dossier rejete par le receveur"));
         }
@@ -731,7 +804,7 @@ pub async fn send_entry(
 
     // Ack métadonnées
     let mut ack = [0u8; 1];
-    recv.read_exact(&mut ack).await.map_err(quinn_to_err)?;
+    read_exact_timeout(&mut recv, &mut ack).await?;
     if ack[0] != ACK {
         return Err(io_err("metadonnees rejetees par le receveur"));
     }
@@ -753,10 +826,8 @@ pub async fn send_entry(
             break;
         }
 
-        send.write_all(&(n as u32).to_be_bytes())
-            .await
-            .map_err(write_quinn_to_err)?;
-        send.write_all(&buf[..n]).await.map_err(write_quinn_to_err)?;
+        write_all_timeout(&mut send, &(n as u32).to_be_bytes()).await?;
+        write_all_timeout(&mut send, &buf[..n]).await?;
 
         // Progression globale cumulee (lot) + per-fichier
         file_sent += n as u64;
@@ -768,11 +839,11 @@ pub async fn send_entry(
     }
 
     // Marqueur de complétion
-    send.write_all(&[COMPLETE]).await.map_err(write_quinn_to_err)?;
+    write_all_timeout(&mut send, &[COMPLETE]).await?;
 
     // Ack final
     let mut final_ack = [0u8; 1];
-    recv.read_exact(&mut final_ack).await.map_err(quinn_to_err)?;
+    read_exact_timeout(&mut recv, &mut final_ack).await?;
     send.finish()?;
 
     if final_ack[0] != ACK {
@@ -785,6 +856,6 @@ pub async fn send_entry(
 pub async fn write_json_line<T: Serialize>(send: &mut SendStream, value: &T) -> Result<(), ToolError> {
     let mut encoded = serde_json::to_vec(value).map_err(io_err)?;
     encoded.push(b'\n');
-    send.write_all(&encoded).await.map_err(write_quinn_to_err)?;
+    write_all_timeout(send, &encoded).await?;
     Ok(())
 }
