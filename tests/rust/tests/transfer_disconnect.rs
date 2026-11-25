@@ -4,8 +4,8 @@
 //   - le récepteur disparaît en plein transfert (fermeture brutale) → le
 //     sender doit notifier une erreur, jamais une complétion
 //   - l'émetteur disparaît en plein transfert (tâche avortée) → le récepteur
-//     doit notifier une erreur (jamais une réception) et supprimer le fichier
-//     partiel du dossier de destination
+//     doit notifier une erreur (jamais une réception) et conserver le `.part`
+//     pour permettre une reprise, sans exposer de fichier final tronqué
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -137,12 +137,15 @@ async fn should_signal_erreur_et_nettoyer_quand_lemetteur_disparait() {
                 rel_path: "gros.bin".into(),
                 size: total,
                 is_dir: false,
+                modified_secs: None,
             },
         )
         .await
         .unwrap();
-        let mut ack = [0u8; 1];
+        // réponse métadonnées : 1 octet de statut + 8 octets d'offset
+        let mut ack = [0u8; 9];
         fr.read_exact(&mut ack).await.unwrap();
+        assert_eq!(ack[0], ACK);
 
         // j'envoie quelques Mo puis je disparais sans fermeture propre : le
         // récepteur ne reçoit plus rien et doit détecter la perte via le
@@ -172,10 +175,14 @@ async fn should_signal_erreur_et_nettoyer_quand_lemetteur_disparait() {
         );
     }
 
-    // le fichier partiel doit avoir été supprimé du dossier de destination
+    // je conserve le `.part` pour la reprise, mais jamais sous le nom final
     assert!(
         !dest.join("gros.bin").exists(),
-        "le fichier partiel doit être supprimé après une interruption"
+        "aucun fichier final ne doit apparaître après une interruption"
+    );
+    assert!(
+        dest.join("gros.bin.part").exists(),
+        "le .part doit être conservé pour permettre une reprise"
     );
 
     stop.store(true, Ordering::Relaxed);
