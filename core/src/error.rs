@@ -46,5 +46,3 @@ pub enum ToolError {
     #[error("TLS error: {0}")]
     TlsError(#[from] rustls::Error),
 }
-
-

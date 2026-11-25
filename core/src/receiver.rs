@@ -1,7 +1,5 @@
 use crate::firewall::RECEIVER_PORT;
-use crate::transfer::{
-    handle_incoming_connection, make_server_endpoint, DecisionBoard,
-};
+use crate::transfer::{handle_incoming_connection, make_server_endpoint, DecisionBoard};
 use crate::{ToolError, TransferRegistry, UI};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -99,7 +97,8 @@ pub async fn start_receiver(
                             ui.transfert_error(&tid, &err);
                         }
                         Ok(()) => {
-                            let received: Vec<String> = files.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                            let received: Vec<String> =
+                                files.lock().unwrap_or_else(|e| e.into_inner()).clone();
                             let total = bytes.load(Ordering::Relaxed);
                             ui.transfert_received(&tid, &peer, total, received);
                         }

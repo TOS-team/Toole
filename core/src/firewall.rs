@@ -30,7 +30,9 @@ pub struct FirewallStatus {
 //   58199/udp                  ALLOW       Anywhere
 //   58200/udp                  ALLOW       Anywhere (v6)
 pub fn ufw_ports_open(status: &str) -> (bool, bool) {
-    let active = status.lines().any(|l| l.trim().starts_with("Status: active"));
+    let active = status
+        .lines()
+        .any(|l| l.trim().starts_with("Status: active"));
     let discovery = format!("{DISCOVERY_PORT}/udp");
     let receiver = format!("{RECEIVER_PORT}/udp");
     let mut udp = false;
@@ -90,7 +92,12 @@ pub fn commands_for(fw: &str) -> Vec<String> {
 // n'est présent, je considère le pare-feu inactif (pas d'iptables/nftables
 // natif suivi ici). Je ne propose que les commandes du pare-feu réellement
 // actif : montrer du ufw sur une machine firewalld serait trompeur.
-pub fn linux_status(ufw_active: bool, ufw_open: bool, fw_active: bool, fw_open: bool) -> FirewallStatus {
+pub fn linux_status(
+    ufw_active: bool,
+    ufw_open: bool,
+    fw_active: bool,
+    fw_open: bool,
+) -> FirewallStatus {
     let active = ufw_active || fw_active;
     // sans pare-feu actif, les ports sont ouverts par défaut ; sinon je me
     // fie au pare-feu effectivement actif

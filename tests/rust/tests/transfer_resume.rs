@@ -34,8 +34,7 @@ async fn start_and_send(
     ui: Arc<MockUI>,
 ) -> tokio::task::JoinHandle<()> {
     let stop = shared_stop();
-    let (recv_task, _decisions, _registry) =
-        start_receiver_task(ui.clone(), dest, stop.clone());
+    let (recv_task, _decisions, _registry) = start_receiver_task(ui.clone(), dest, stop.clone());
     wait_for_log(&ui, "Recepteur en ecoute", Duration::from_secs(5)).await;
 
     start_sender(
@@ -100,7 +99,10 @@ async fn should_reprendre_a_l_offset_du_part() {
         "je dois avoir des événements de progression"
     );
     assert!(
-        state.file_progress.iter().all(|(_, sent, _)| *sent >= PREFIX as u64),
+        state
+            .file_progress
+            .iter()
+            .all(|(_, sent, _)| *sent >= PREFIX as u64),
         "la progression doit démarrer à l'offset, j'ai {:?}",
         state.file_progress
     );
@@ -140,7 +142,10 @@ async fn should_ignorer_un_part_si_la_source_a_change() {
     // la reprise a été refusée : la progression repart de zéro
     let state = ui.state.lock().unwrap();
     assert!(
-        state.file_progress.iter().any(|(_, sent, _)| *sent < PREFIX as u64),
+        state
+            .file_progress
+            .iter()
+            .any(|(_, sent, _)| *sent < PREFIX as u64),
         "la progression doit repartir de zéro, j'ai {:?}",
         state.file_progress
     );

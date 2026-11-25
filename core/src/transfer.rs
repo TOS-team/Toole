@@ -381,9 +381,7 @@ pub async fn make_server_endpoint() -> Result<Endpoint, ToolError> {
     let server_config = ServerConfig::with_single_cert(certs, key)?;
     let mut server_config = server_config;
     server_config.transport_config(Arc::new(transport_config()));
-    let bind_addr: SocketAddr = format!("0.0.0.0:{RECEIVER_PORT}")
-        .parse()
-        .map_err(io_err)?;
+    let bind_addr: SocketAddr = format!("0.0.0.0:{RECEIVER_PORT}").parse().map_err(io_err)?;
     let endpoint = Endpoint::server(server_config, bind_addr)?;
     Ok(endpoint)
 }
@@ -502,7 +500,8 @@ pub async fn handle_incoming_connection(
                         header.total_bytes,
                         header.files.clone(),
                     );
-                    let decision = await_decision(&decisions, &header.transfer_id, &stop, &connection).await;
+                    let decision =
+                        await_decision(&decisions, &header.transfer_id, &stop, &connection).await;
 
                     match decision {
                         Decision::Accepted => {
@@ -652,51 +651,51 @@ async fn await_decision(
     if decisions.auto_accept() {
         return Decision::Accepted;
     }
-let mut rx = decisions.register(transfer_id);
-        let deadline = Instant::now() + DECISION_TIMEOUT;
-        let mut closed = Box::pin(connection.closed());
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                decisions.remove(transfer_id);
-                return Decision::Cancelled;
-            }
-            if Instant::now() >= deadline {
-                // le délai est écoulé : je retire la demande en attente pour ne
-                // pas laisser un canal orphelin résolvable par un clic tardif
-                decisions.remove(transfer_id);
-                return Decision::TimedOut;
-            }
-            tokio::select! {
-                r = &mut rx => {
-                    match r {
-                        Ok(true) => return Decision::Accepted,
-                        Ok(false) => return Decision::Refused,
-                        // canal fermé (app qui s'éteint) : la demande ne peut
-                        // plus être résolue, je la retire du registre
-                        Err(_) => {
-                            decisions.remove(transfer_id);
-                            return Decision::Cancelled;
-                        }
+    let mut rx = decisions.register(transfer_id);
+    let deadline = Instant::now() + DECISION_TIMEOUT;
+    let mut closed = Box::pin(connection.closed());
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            decisions.remove(transfer_id);
+            return Decision::Cancelled;
+        }
+        if Instant::now() >= deadline {
+            // le délai est écoulé : je retire la demande en attente pour ne
+            // pas laisser un canal orphelin résolvable par un clic tardif
+            decisions.remove(transfer_id);
+            return Decision::TimedOut;
+        }
+        tokio::select! {
+            r = &mut rx => {
+                match r {
+                    Ok(true) => return Decision::Accepted,
+                    Ok(false) => return Decision::Refused,
+                    // canal fermé (app qui s'éteint) : la demande ne peut
+                    // plus être résolue, je la retire du registre
+                    Err(_) => {
+                        decisions.remove(transfer_id);
+                        return Decision::Cancelled;
                     }
                 }
-                err = &mut closed => {
-                    // l'émetteur a fermé pendant l'attente : je retire la
-                    // demande et je rends la main sans attendre le timeout
-                    decisions.remove(transfer_id);
-                    let is_cancel = matches!(
-                        &err,
-                        quinn::ConnectionError::ApplicationClosed(a)
-                            if a.error_code.into_inner() == CLOSE_CANCEL as u64
-                    );
-                    if is_cancel {
-                        return Decision::RemoteCancelled;
-                    }
-                    return Decision::RemoteError;
-                }
-                _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
             }
+            err = &mut closed => {
+                // l'émetteur a fermé pendant l'attente : je retire la
+                // demande et je rends la main sans attendre le timeout
+                decisions.remove(transfer_id);
+                let is_cancel = matches!(
+                    &err,
+                    quinn::ConnectionError::ApplicationClosed(a)
+                        if a.error_code.into_inner() == CLOSE_CANCEL as u64
+                );
+                if is_cancel {
+                    return Decision::RemoteCancelled;
+                }
+                return Decision::RemoteError;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
         }
     }
+}
 
 #[allow(clippy::too_many_arguments)]
 async fn receive_one(
@@ -1050,7 +1049,10 @@ pub async fn send_entry(
     Ok(())
 }
 
-pub async fn write_json_line<T: Serialize>(send: &mut SendStream, value: &T) -> Result<(), ToolError> {
+pub async fn write_json_line<T: Serialize>(
+    send: &mut SendStream,
+    value: &T,
+) -> Result<(), ToolError> {
     let mut encoded = serde_json::to_vec(value).map_err(io_err)?;
     encoded.push(b'\n');
     write_all_timeout(send, &encoded).await?;

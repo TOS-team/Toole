@@ -61,14 +61,23 @@ impl UI for BenchUI {
     fn transfert_refused(&self, _transfer_id: &str) {}
     fn transfert_cancel(&self, _transfer_id: &str) {}
     fn transfert_completed(&self, _transfer_id: &str) {}
-    fn transfert_received(&self, _transfer_id: &str, _peer: &str, _bytes: u64, _files: Vec<String>) {
+    fn transfert_received(
+        &self,
+        _transfer_id: &str,
+        _peer: &str,
+        _bytes: u64,
+        _files: Vec<String>,
+    ) {
     }
     fn transfert_error(&self, _transfer_id: &str, _error: &ToolError) {}
 }
 
 fn parse_arg() -> u64 {
     let default = 1024;
-    std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(default)
+    std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
 }
 
 async fn wait_ready(receiver_ready: &AtomicBool) {

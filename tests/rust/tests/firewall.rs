@@ -142,6 +142,9 @@ fn should_refuser_les_ip_non_privées() {
     assert!(manual_peer("8.8.8.8").is_none(), "IPv4 publique refusée");
     assert!(manual_peer("127.0.0.1").is_none(), "loopback refusé");
     assert!(manual_peer("::1").is_none(), "IPv6 refusé");
-    assert!(manual_peer("192.168.1.999").is_none(), "IP invalide refusée");
+    assert!(
+        manual_peer("192.168.1.999").is_none(),
+        "IP invalide refusée"
+    );
     assert!(manual_peer("example.com").is_none(), "hostname refusé");
 }

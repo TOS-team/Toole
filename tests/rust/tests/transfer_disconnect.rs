@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use toole_core::sender::start_sender;
 use toole_core::transfer::{
-    make_client_endpoint, make_server_endpoint, read_json_line, write_json_line, ACK, BatchHeader,
-    Metadata,
+    make_client_endpoint, make_server_endpoint, read_json_line, write_json_line, BatchHeader,
+    Metadata, ACK,
 };
 use toole_tests::common::{
     shared_stop, start_receiver_task, temp_dir, wait_for_error, wait_for_log, write_random_file,
@@ -152,7 +152,9 @@ async fn should_signal_erreur_et_nettoyer_quand_lemetteur_disparait() {
         // timeout d'idle QUIC (~15 s)
         let chunk = vec![0xABu8; 1024 * 1024];
         for _ in 0..3 {
-            fs.write_all(&(chunk.len() as u32).to_be_bytes()).await.unwrap();
+            fs.write_all(&(chunk.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
             fs.write_all(&chunk).await.unwrap();
         }
         drop(connection);

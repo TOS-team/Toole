@@ -52,7 +52,7 @@ async fn should_annuler_proprement_et_notifier_ui() {
     });
 
     // j'attends que l'envoi ait vraiment démarré (au moins un événement de
-// progression) avant d'annuler, pour être sûr de couper en plein transfert
+    // progression) avant d'annuler, pour être sûr de couper en plein transfert
     wait_for_progress(&ui, Duration::from_secs(10)).await;
     stop.store(true, Ordering::Relaxed);
 

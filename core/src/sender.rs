@@ -1,5 +1,5 @@
 use crate::transfer::{
-    collect_entries, io_err, make_client_endpoint, send_entry, write_json_line, ACK, BatchHeader,
+    collect_entries, io_err, make_client_endpoint, send_entry, write_json_line, BatchHeader, ACK,
     CLOSE_CANCEL, CLOSE_OK, DECISION_TIMEOUT, REFUSE,
 };
 use crate::{ToolError, UI};
@@ -98,7 +98,8 @@ pub async fn start_sender(
         let deadline = Instant::now() + DECISION_TIMEOUT + Duration::from_secs(5);
         let decision_result = loop {
             if stop.load(Ordering::Relaxed) {
-                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"annulation utilisateur");
+                close_guard.armed = false;
+                connection.close(CLOSE_CANCEL.into(), b"annulation utilisateur");
                 endpoint.wait_idle().await;
                 ui.transfert_cancel(&transfer_id);
                 return Ok(());
@@ -123,29 +124,30 @@ pub async fn start_sender(
                 header_send.finish()?;
             }
             Ok(()) if decision[0] == REFUSE => {
-                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"transfert refuse");
+                close_guard.armed = false;
+                connection.close(CLOSE_CANCEL.into(), b"transfert refuse");
                 endpoint.wait_idle().await;
                 ui.transfert_refused(&transfer_id);
                 return Ok(());
             }
             Ok(()) => {
-                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"reponse invalide");
+                close_guard.armed = false;
+                connection.close(CLOSE_CANCEL.into(), b"reponse invalide");
                 endpoint.wait_idle().await;
-                ui.transfert_error(
-                    &transfer_id,
-                    &io_err("reponse invalide du destinataire"),
-                );
+                ui.transfert_error(&transfer_id, &io_err("reponse invalide du destinataire"));
                 return Ok(());
             }
             Err(ToolError::RemoteCancel) => {
                 // le destinataire a annulé pendant l'attente
-                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"annule par le destinataire");
+                close_guard.armed = false;
+                connection.close(CLOSE_CANCEL.into(), b"annule par le destinataire");
                 endpoint.wait_idle().await;
                 ui.transfert_cancel(&transfer_id);
                 return Ok(());
             }
             Err(e) => {
-                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"pas de reponse");
+                close_guard.armed = false;
+                connection.close(CLOSE_CANCEL.into(), b"pas de reponse");
                 endpoint.wait_idle().await;
                 ui.transfert_error(&transfer_id, &e);
                 return Ok(());
@@ -247,11 +249,13 @@ pub async fn start_sender(
         // (autre code → transfert_error). Ici c'est bien un échec, pas une
         // annulation ; le contrôle de complétude `done < expected` côté
         // récepteur confirme la perte de données.
-        close_guard.armed = false; connection.close(CLOSE_OK.into(), b"erreur");
+        close_guard.armed = false;
+        connection.close(CLOSE_OK.into(), b"erreur");
         endpoint.wait_idle().await;
         ui.transfert_error(&transfer_id, &io_err("un ou plusieurs fichiers ont echoue"));
     } else {
-        close_guard.armed = false; connection.close(CLOSE_OK.into(), b"transfert termine");
+        close_guard.armed = false;
+        connection.close(CLOSE_OK.into(), b"transfert termine");
         endpoint.wait_idle().await;
         ui.transfert_completed(&transfer_id);
     }
