@@ -4,14 +4,15 @@ use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerCo
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Error as IoError;
+use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::fs;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -21,6 +22,18 @@ pub struct Metadata {
     pub rel_path: String,
     pub size: u64,
     pub is_dir: bool,
+    /// date de modification de la source (secondes Unix) : elle permet au
+    /// récepteur de refuser une reprise sur un fichier modifié entre-temps
+    #[serde(default)]
+    pub modified_secs: Option<u64>,
+}
+
+/// état persisté à côté du `.part` pour valider une reprise : je ne reprends
+/// que si la taille et la date de modification correspondent encore
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+struct PartMeta {
+    size: u64,
+    modified_secs: Option<u64>,
 }
 
 /// en-tête de lot envoyé par l'émetteur sur le premier flux de la connexion :
@@ -222,6 +235,103 @@ async fn write_all_timeout(send: &mut SendStream, buf: &[u8]) -> Result<(), Tool
     match tokio::time::timeout(IO_TIMEOUT, send.write_all(buf)).await {
         Ok(r) => r.map_err(write_quinn_to_err),
         Err(_) => Err(io_err("delai reseau depasse (pair fige ?)")),
+    }
+}
+
+/// je réponds à une métadonnée avec le statut ET l'offset déjà reçu : le
+/// récepteur indique à l'émetteur où reprendre, et l'émetteur fait un seek
+pub(crate) async fn read_ack_offset(recv: &mut RecvStream) -> Result<(u8, u64), ToolError> {
+    let mut buf = [0u8; 9];
+    read_exact_timeout(recv, &mut buf).await?;
+    let offset = u64::from_be_bytes(
+        buf[1..]
+            .try_into()
+            .map_err(|_| io_err("reponse de metadonnee invalide"))?,
+    );
+    Ok((buf[0], offset))
+}
+
+pub(crate) async fn write_ack_offset(
+    send: &mut SendStream,
+    status: u8,
+    offset: u64,
+) -> Result<(), ToolError> {
+    let mut buf = [0u8; 9];
+    buf[0] = status;
+    buf[1..].copy_from_slice(&offset.to_be_bytes());
+    write_all_timeout(send, &buf).await
+}
+
+/// chemin du fichier d'état associé au `.part`
+fn part_meta_path(part: &Path) -> PathBuf {
+    let mut name = part.as_os_str().to_os_string();
+    name.push(".meta");
+    PathBuf::from(name)
+}
+
+/// je détermine l'offset de reprise : seulement si le `.part` existe, que sa
+/// taille est cohérente avec l'annonce et que la source n'a pas changé
+async fn resume_offset(part: &Path, metadata: &Metadata) -> u64 {
+    let Ok(part_meta) = fs::metadata(part).await else {
+        return 0;
+    };
+    let len = part_meta.len();
+    if len == 0 || len > metadata.size {
+        return 0;
+    }
+
+    let Ok(raw) = fs::read(part_meta_path(part)).await else {
+        return 0;
+    };
+    let Ok(saved) = serde_json::from_slice::<PartMeta>(&raw) else {
+        return 0;
+    };
+    let expected = PartMeta {
+        size: metadata.size,
+        modified_secs: metadata.modified_secs,
+    };
+    if saved != expected || metadata.modified_secs.is_none() {
+        return 0;
+    }
+
+    len
+}
+
+/// je reçois dans `<nom>.part` puis je renomme à la fin : le nom final
+/// n'apparaît jamais à moitié écrit, et un échec ne détruit pas un fichier
+/// existant du même nom
+fn part_path(final_path: &Path) -> PathBuf {
+    let name = final_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "fichier".to_string());
+    final_path.with_file_name(format!("{name}.part"))
+}
+
+/// je choisis un nom final libre (`nom (1).ext`) plutôt que d'écraser un
+/// fichier déjà présent dans le dossier de réception
+async fn unique_final_path(path: &Path) -> PathBuf {
+    if !matches!(fs::try_exists(path).await, Ok(true)) {
+        return path.to_path_buf();
+    }
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "fichier".to_string());
+    let ext = path.extension().map(|e| e.to_string_lossy().to_string());
+
+    let mut i = 1;
+    loop {
+        let candidate = match &ext {
+            Some(ext) => parent.join(format!("{stem} ({i}).{ext}")),
+            None => parent.join(format!("{stem} ({i})")),
+        };
+        if !matches!(fs::try_exists(&candidate).await, Ok(true)) {
+            return candidate;
+        }
+        i += 1;
     }
 }
 
@@ -615,17 +725,42 @@ async fn receive_one(
 
     if metadata.is_dir {
         fs::create_dir_all(&full_path).await?;
-        write_all_timeout(&mut send, &[ACK]).await?;
+        write_ack_offset(&mut send, ACK, 0).await?;
         send.finish()?;
         files.lock().unwrap_or_else(|e| e.into_inner()).push(name);
         return Ok(());
     }
 
-    // Ack métadonnées
-    write_all_timeout(&mut send, &[ACK]).await?;
+    let part = part_path(&full_path);
 
-    let mut out_file = fs::File::create(&full_path).await?;
-    let mut received: u64 = 0;
+    // je calcule l'offset de reprise avant de répondre : l'émetteur fera un
+    // seek et n'enverra que les octets manquants. Je persiste aussi l'état
+    // (taille + mtime) pour invalider la reprise si la source a changé.
+    let resume_from = resume_offset(&part, &metadata).await;
+    let part_meta = PartMeta {
+        size: metadata.size,
+        modified_secs: metadata.modified_secs,
+    };
+    fs::write(
+        part_meta_path(&part),
+        serde_json::to_vec(&part_meta).map_err(io_err)?,
+    )
+    .await?;
+
+    let mut out_file = if resume_from > 0 {
+        fs::OpenOptions::new().append(true).open(&part).await?
+    } else {
+        fs::File::create(&part).await?
+    };
+
+    // Ack métadonnées + offset déjà reçu
+    write_ack_offset(&mut send, ACK, resume_from).await?;
+
+    // les octets déjà présents comptent dans la progression du lot
+    if resume_from > 0 {
+        bytes.fetch_add(resume_from, Ordering::Relaxed);
+    }
+    let mut received: u64 = resume_from;
     let mut throttle = UiThrottle::new();
     // je réutilise un tampon de taille bornée : un `len` lu sur le réseau ne
     // doit jamais déclencher une allocation arbitraire (jusqu'à 4 Gio)
@@ -676,17 +811,29 @@ async fn receive_one(
 
     match &res {
         Ok(()) => {
+            // je ne renomme qu'une fois le fichier complet : le nom final
+            // n'apparaît jamais à moitié écrit, et je choisis un nom libre
+            // pour ne pas écraser un fichier existant
+            let final_path = unique_final_path(&full_path).await;
+            if let Err(e) = fs::rename(&part, &final_path).await {
+                let _ = fs::remove_file(&part).await;
+                let _ = fs::remove_file(part_meta_path(&part)).await;
+                return Err(e.into());
+            }
+            let _ = fs::remove_file(part_meta_path(&part)).await;
             files.lock().unwrap_or_else(|e| e.into_inner()).push(name);
         }
         Err(ToolError::RemoteCancel) => {
-            // l'émetteur a annulé : pas de nettoyage nécessaire côté récepteur
-            // (je ne laisse pas de réception tronquée : je signale l'annulation)
+            // annulation explicite : je supprime le partiel, je ne laisse
+            // jamais de réception tronquée
+            let _ = fs::remove_file(&part).await;
+            let _ = fs::remove_file(part_meta_path(&part)).await;
             cancelled_by_peer.store(true, Ordering::Relaxed);
         }
         Err(_) => {
-            // je supprime le fichier partiel : jamais de réception tronquée
-            // dans le dossier de destination
-            let _ = fs::remove_file(&full_path).await;
+            // échec réseau : je conserve le `.part` et son état pour qu'un
+            // nouvel envoi du même fichier puisse reprendre à cet offset ;
+            // le nom final reste absent, donc pas de réception tronquée
         }
     }
     res
@@ -777,11 +924,11 @@ pub async fn send_entry(
             rel_path,
             size: 0,
             is_dir: true,
+            modified_secs: None,
         };
         write_json_line(&mut send, &metadata).await?;
-        let mut ack = [0u8; 1];
-        read_exact_timeout(&mut recv, &mut ack).await?;
-        if ack[0] != ACK {
+        let (status, _offset) = read_ack_offset(&mut recv).await?;
+        if status != ACK {
             return Err(io_err("dossier rejete par le receveur"));
         }
         send.finish()?;
@@ -793,26 +940,41 @@ pub async fn send_entry(
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| rel_path.clone());
 
-    let size = fs::metadata(&abs_path).await?.len();
+    let file_meta = fs::metadata(&abs_path).await?;
+    let size = file_meta.len();
+    let modified_secs = file_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
     let metadata = Metadata {
         transfer_id: transfer_id.clone(),
         rel_path,
         size,
         is_dir: false,
+        modified_secs,
     };
     write_json_line(&mut send, &metadata).await?;
 
-    // Ack métadonnées
-    let mut ack = [0u8; 1];
-    read_exact_timeout(&mut recv, &mut ack).await?;
-    if ack[0] != ACK {
+    // Ack métadonnées + offset de reprise éventuel
+    let (status, offset) = read_ack_offset(&mut recv).await?;
+    if status != ACK {
         return Err(io_err("metadonnees rejetees par le receveur"));
+    }
+    if offset > size {
+        return Err(io_err("offset de reprise superieur a la taille du fichier"));
     }
 
     // Chunks — pas d'ack par chunk : QUIC assure la fiabilite, on pipeline
     let mut file = fs::File::open(&abs_path).await?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset)).await?;
+        // les octets déjà présents chez le récepteur comptent dans la
+        // progression globale de ce nouveau transfert
+        bytes_sent_counter.fetch_add(offset, Ordering::Relaxed);
+    }
     let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut file_sent: u64 = 0;
+    let mut file_sent: u64 = offset;
     let mut throttle = UiThrottle::new();
 
     loop {
