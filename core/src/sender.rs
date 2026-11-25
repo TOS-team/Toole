@@ -10,6 +10,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::fs;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+/// je ferme la connexion avec le code d'annulation si `start_sender` est
+/// abandonné (annulation depuis l'interface via `abort`) : sans cette garde,
+/// aucun CLOSE_CANCEL n'est envoyé et le récepteur attend indéfiniment
+struct CancelGuard {
+    connection: quinn::Connection,
+    armed: bool,
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.connection.close(CLOSE_CANCEL.into(), b"annulation");
+        }
+    }
+}
 
 pub async fn start_sender(
     ui: Arc<dyn UI>,
@@ -25,6 +42,10 @@ pub async fn start_sender(
     let endpoint = make_client_endpoint(expected.as_deref())?;
     let connecting = endpoint.connect(peer_addr, "localhost").map_err(io_err)?;
     let connection = connecting.await?;
+    let mut close_guard = CancelGuard {
+        connection: connection.clone(),
+        armed: true,
+    };
     ui.log(&format!("Connecte a {peer_addr}"));
 
     // handshake réussi : au premier contact j'épingle l'empreinte du
@@ -72,10 +93,12 @@ pub async fn start_sender(
         // j'attends la décision du destinataire (accepter / refuser), en
         // surveillant l'annulation utilisateur pendant l'attente
         let mut decision = [0u8; 1];
-        let deadline = Instant::now() + DECISION_TIMEOUT;
+        // je laisse 5 s de plus que le récepteur : un clic « accepter » à la
+        // limite de ses 30 s doit encore arriver avant que j'abandonne
+        let deadline = Instant::now() + DECISION_TIMEOUT + Duration::from_secs(5);
         let decision_result = loop {
             if stop.load(Ordering::Relaxed) {
-                connection.close(CLOSE_CANCEL.into(), b"annulation utilisateur");
+                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"annulation utilisateur");
                 endpoint.wait_idle().await;
                 ui.transfert_cancel(&transfer_id);
                 return Ok(());
@@ -100,13 +123,13 @@ pub async fn start_sender(
                 header_send.finish()?;
             }
             Ok(()) if decision[0] == REFUSE => {
-                connection.close(CLOSE_CANCEL.into(), b"transfert refuse");
+                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"transfert refuse");
                 endpoint.wait_idle().await;
                 ui.transfert_refused(&transfer_id);
                 return Ok(());
             }
             Ok(()) => {
-                connection.close(CLOSE_CANCEL.into(), b"reponse invalide");
+                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"reponse invalide");
                 endpoint.wait_idle().await;
                 ui.transfert_error(
                     &transfer_id,
@@ -116,13 +139,13 @@ pub async fn start_sender(
             }
             Err(ToolError::RemoteCancel) => {
                 // le destinataire a annulé pendant l'attente
-                connection.close(CLOSE_CANCEL.into(), b"annule par le destinataire");
+                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"annule par le destinataire");
                 endpoint.wait_idle().await;
                 ui.transfert_cancel(&transfer_id);
                 return Ok(());
             }
             Err(e) => {
-                connection.close(CLOSE_CANCEL.into(), b"pas de reponse");
+                close_guard.armed = false; connection.close(CLOSE_CANCEL.into(), b"pas de reponse");
                 endpoint.wait_idle().await;
                 ui.transfert_error(&transfer_id, &e);
                 return Ok(());
@@ -137,7 +160,10 @@ pub async fn start_sender(
     // on envoie au maximum 2 fichiers en parallele pour ne pas saturer la liaison
     let semaphore = Arc::new(Semaphore::new(2));
 
-    let mut handles = Vec::new();
+    // JoinSet plutôt que Vec<JoinHandle> : quand `start_sender` est abandonné
+    // (annulation UI), le JoinSet est détruit et ses tâches enfants aussi,
+    // alors qu'abandonner un JoinHandle laissait les envois en cours vivants
+    let mut tasks = JoinSet::new();
     for (abs_path, rel_path, is_dir) in entries {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -149,7 +175,7 @@ pub async fn start_sender(
         let bytes_sent_counter = bytes_sent_counter.clone();
         let permit = semaphore.clone();
 
-        handles.push(tokio::spawn(async move {
+        tasks.spawn(async move {
             let _guard = permit.acquire().await;
             send_entry(
                 connection,
@@ -163,23 +189,55 @@ pub async fn start_sender(
                 bytes_sent_counter,
             )
             .await
-        }));
+        });
     }
 
     let mut had_error = false;
     let mut remote_cancelled = false;
-    for handle in handles {
-        if let Err(e) = handle.await.map_err(io_err)? {
-            eprintln!("Erreur d'envoi: {e}");
-            if matches!(e, ToolError::RemoteCancel) {
-                remote_cancelled = true;
-            } else {
-                had_error = true;
+    // je surveille aussi le drapeau d'arrêt pendant l'attente : dès qu'il est
+    // levé, je ferme la connexion (ce qui débloque les write_all bloqués en
+    // contre-pression) puis j'abandonne les enfants
+    loop {
+        if tasks.is_empty() {
+            break;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                if stop.load(Ordering::Relaxed) {
+                    close_guard.armed = false;
+                    connection.close(CLOSE_CANCEL.into(), b"annulation");
+                    tasks.abort_all();
+                    break;
+                }
+            }
+            joined = tasks.join_next() => {
+                match joined {
+                    Some(Ok(Ok(()))) => {}
+                    Some(Ok(Err(e))) => {
+                        eprintln!("Erreur d'envoi: {e}");
+                        if matches!(e, ToolError::RemoteCancel) {
+                            remote_cancelled = true;
+                        } else {
+                            had_error = true;
+                        }
+                    }
+                    Some(Err(e)) => {
+                        // une tâche qui panique ne doit pas sortir en `?` sans
+                        // fermer la connexion ni prévenir l'interface
+                        eprintln!("Tache d'envoi interrompue: {e}");
+                        had_error = true;
+                    }
+                    None => break,
+                }
             }
         }
     }
 
+    // je draine les tâches interrompues pour laisser leurs gardes s'exécuter
+    while tasks.join_next().await.is_some() {}
+
     if stop.load(Ordering::Relaxed) || remote_cancelled {
+        close_guard.armed = false;
         connection.close(CLOSE_CANCEL.into(), b"annulation");
         endpoint.wait_idle().await;
         ui.transfert_cancel(&transfer_id);
@@ -189,11 +247,11 @@ pub async fn start_sender(
         // (autre code → transfert_error). Ici c'est bien un échec, pas une
         // annulation ; le contrôle de complétude `done < expected` côté
         // récepteur confirme la perte de données.
-        connection.close(CLOSE_OK.into(), b"erreur");
+        close_guard.armed = false; connection.close(CLOSE_OK.into(), b"erreur");
         endpoint.wait_idle().await;
         ui.transfert_error(&transfer_id, &io_err("un ou plusieurs fichiers ont echoue"));
     } else {
-        connection.close(CLOSE_OK.into(), b"transfert termine");
+        close_guard.armed = false; connection.close(CLOSE_OK.into(), b"transfert termine");
         endpoint.wait_idle().await;
         ui.transfert_completed(&transfer_id);
     }
