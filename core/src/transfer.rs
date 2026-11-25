@@ -762,7 +762,7 @@ async fn receive_one(
     )
     .await?;
 
-    let mut out_file = if resume_from > 0 {
+    let out_file = if resume_from > 0 {
         fs::OpenOptions::new().append(true).open(&part).await?
     } else {
         fs::File::create(&part).await?
@@ -777,9 +777,19 @@ async fn receive_one(
     }
     let mut received: u64 = resume_from;
     let mut throttle = UiThrottle::new();
-    // je réutilise un tampon de taille bornée : un `len` lu sur le réseau ne
-    // doit jamais déclencher une allocation arbitraire (jusqu'à 4 Gio)
-    let mut data = vec![0u8; CHUNK_SIZE];
+
+    // j'écris sur disque dans une tâche séparée alimentée par un canal borné :
+    // la lecture réseau et l'écriture disque se recouvrent au lieu de
+    // s'additionner (surtout utile avec un disque lent ou un antivirus)
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+    let writer = tokio::spawn(async move {
+        let mut out_file = out_file;
+        while let Some(chunk) = rx.recv().await {
+            out_file.write_all(&chunk).await?;
+        }
+        out_file.flush().await?;
+        Ok::<(), std::io::Error>(())
+    });
 
     let res: Result<(), ToolError> = async {
         while received < metadata.size {
@@ -787,6 +797,8 @@ async fn receive_one(
             read_exact_timeout(&mut recv, &mut len_buf).await?;
             let len = u32::from_be_bytes(len_buf) as usize;
 
+            // je borne toujours la taille lue sur le réseau : le tampon est
+            // alloué après cette vérification
             if len == 0 || len > CHUNK_SIZE {
                 return Err(io_err(format!("bloc de taille invalide : {len}")));
             }
@@ -794,9 +806,12 @@ async fn receive_one(
                 return Err(io_err("bloc au-dela de la taille annoncee"));
             }
 
-            read_exact_timeout(&mut recv, &mut data[..len]).await?;
+            let mut chunk = vec![0u8; len];
+            read_exact_timeout(&mut recv, &mut chunk).await?;
+            if tx.send(chunk).await.is_err() {
+                return Err(io_err("ecriture disque interrompue"));
+            }
 
-            out_file.write_all(&data[..len]).await?;
             received += len as u64;
 
             // progression cote receveur, aluminee sur celle de l'emetteur
@@ -807,7 +822,8 @@ async fn receive_one(
             }
         }
 
-        out_file.flush().await?;
+        // je ferme le canal pour que l'écrivain termine son flush
+        drop(tx);
 
         // Marqueur de complétion, puis ack final
         let mut complete = [0u8; 1];
@@ -817,6 +833,10 @@ async fn receive_one(
                 "fin de fichier inattendue (protocole desynchronise)",
             ));
         }
+
+        // j'attends le flush disque avant d'acquitter : un ack final ne doit
+        // jamais précéder l'écriture réelle des octets
+        writer.await.map_err(io_err)??;
         write_all_timeout(&mut send, &[ACK]).await?;
 
         send.finish()?;
