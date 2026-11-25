@@ -833,18 +833,23 @@ async fn receive_one(
             ));
         }
 
-        // j'attends le flush disque avant d'acquitter : un ack final ne doit
-        // jamais précéder l'écriture réelle des octets
-        writer.await.map_err(io_err)??;
-        write_all_timeout(&mut send, &[ACK]).await?;
-
-        send.finish()?;
         Ok(())
     }
     .await;
 
     match &res {
         Ok(()) => {
+            // j'attends le flush disque avant d'acquitter : un ack final ne
+            // doit jamais précéder l'écriture réelle des octets
+            match writer.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(e.into()),
+                Err(e) => return Err(io_err(e)),
+            }
+            write_all_timeout(&mut send, &[ACK]).await?;
+
+            send.finish()?;
+
             // je ne renomme qu'une fois le fichier complet : le nom final
             // n'apparaît jamais à moitié écrit, et je choisis un nom libre
             // pour ne pas écraser un fichier existant
@@ -858,6 +863,10 @@ async fn receive_one(
             files.lock().unwrap_or_else(|e| e.into_inner()).push(name);
         }
         Err(ToolError::RemoteCancel) => {
+            // j'arrête l'écriture en cours avant de supprimer : sous Windows
+            // un fichier encore ouvert ne peut pas être retiré
+            writer.abort();
+            let _ = writer.await;
             // annulation explicite : je supprime le partiel, je ne laisse
             // jamais de réception tronquée
             let _ = fs::remove_file(&part).await;
@@ -865,9 +874,12 @@ async fn receive_one(
             cancelled_by_peer.store(true, Ordering::Relaxed);
         }
         Err(_) => {
-            // échec réseau : je conserve le `.part` et son état pour qu'un
-            // nouvel envoi du même fichier puisse reprendre à cet offset ;
-            // le nom final reste absent, donc pas de réception tronquée
+            // échec réseau : j'arrête l'écriture et je conserve le `.part`
+            // avec son état pour qu'un nouvel envoi du même fichier puisse
+            // reprendre à cet offset ; le nom final reste absent, donc pas
+            // de réception tronquée
+            writer.abort();
+            let _ = writer.await;
         }
     }
     res
