@@ -164,7 +164,10 @@ impl toole_core::TransferRegistry for TransferRegistryHandle {
     }
 
     fn unregister(&self, transfer_id: &str) {
-        self.active.lock().unwrap_or_else(|e| e.into_inner()).remove(transfer_id);
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(transfer_id);
     }
 }
 
@@ -180,15 +183,27 @@ pub async fn start_discovery(
     // je stoppe l'ancienne découverte si elle tourne encore et j'attends
     // qu'elle ait libéré la socket 58199 : sinon le bind ci-dessous échoue
     // (AddressInUse) et la découverte ne redémarre jamais après un refresh
-    state.stop_flag.lock().unwrap_or_else(|e| e.into_inner()).store(true, Ordering::Relaxed);
-    let old = state.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+    state
+        .stop_flag
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .store(true, Ordering::Relaxed);
+    let old = state
+        .handle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     if let Some(old) = old {
         let _ = old.await;
     }
 
     // je vide la liste des pairs découverts mais je garde les pairs ajoutés
     // manuellement : ils n'ont pas de timeout et doivent survivre au refresh
-    state.peers.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.id.starts_with("manual-"));
+    state
+        .peers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|p| p.id.starts_with("manual-"));
 
     let stop = Arc::new(AtomicBool::new(false));
     *state.stop_flag.lock().unwrap_or_else(|e| e.into_inner()) = stop.clone();
@@ -213,10 +228,18 @@ pub async fn start_discovery(
 
 #[tauri::command]
 pub async fn stop_discovery(state: State<'_, DiscoveryState>) -> Result<(), String> {
-    state.stop_flag.lock().unwrap_or_else(|e| e.into_inner()).store(true, Ordering::Relaxed);
+    state
+        .stop_flag
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .store(true, Ordering::Relaxed);
     // j'attends la fin de la tâche pour que la socket soit libérée avant que
     // la commande ne rende la main (le refresh enchaîne sur start_discovery)
-    let h = state.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let h = state
+        .handle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     if let Some(h) = h {
         let _ = h.await;
     }
@@ -276,7 +299,10 @@ pub fn check_firewall() -> Result<serde_json::Value, String> {
         }
         let mut fw_active = false;
         let mut fw_open = false;
-        if let Ok(out) = std::process::Command::new("firewall-cmd").arg("--list-ports").output() {
+        if let Ok(out) = std::process::Command::new("firewall-cmd")
+            .arg("--list-ports")
+            .output()
+        {
             if let Ok(s) = String::from_utf8(out.stdout) {
                 fw_active = out.status.success();
                 fw_open = firewalld_ports_open(&s);
@@ -359,8 +385,8 @@ pub async fn send_files(
 
     let handle = tokio::spawn(async move {
         let tid = transfer_id_clone.clone();
-        if let Err(e) = start_sender(ui, transfer_id_clone, path_bufs, addr, peer_id, stop_clone)
-            .await
+        if let Err(e) =
+            start_sender(ui, transfer_id_clone, path_bufs, addr, peer_id, stop_clone).await
         {
             eprintln!("Sender error: {e}");
             // les chemins qui notifient déjà l'interface retournent Ok(()) :
@@ -369,7 +395,10 @@ pub async fn send_files(
         }
         // l'envoi est terminé (succès, erreur ou annulation) : je retire
         // l'entrée du registre, sinon la map grossit à chaque transfert
-        active.lock().unwrap_or_else(|e| e.into_inner()).remove(&tid);
+        active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tid);
     });
 
     state

@@ -67,14 +67,9 @@ pub fn run() {
                 });
 
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = toole_core::receiver::start_receiver(
-                    ui,
-                    dest_dir,
-                    stop,
-                    decisions,
-                    registry,
-                )
-                .await
+                if let Err(e) =
+                    toole_core::receiver::start_receiver(ui, dest_dir, stop, decisions, registry)
+                        .await
                 {
                     eprintln!("Receiver error: {e}");
                 }
@@ -83,5 +78,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .unwrap_or_else(|e| { eprintln!("error while running tauri application: {e}"); });
+        .unwrap_or_else(|e| {
+            eprintln!("error while running tauri application: {e}");
+        });
 }
