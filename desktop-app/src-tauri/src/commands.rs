@@ -421,6 +421,13 @@ pub fn get_device_id() -> String {
     toole_core::utils::device_id()
 }
 
+// je source le port d'écoute du récepteur depuis le core : le front ne doit
+// pas coder « 58200 » en dur, sinon les deux valeurs divergent un jour
+#[tauri::command]
+pub fn get_receiver_port() -> u16 {
+    toole_core::firewall::RECEIVER_PORT
+}
+
 #[tauri::command]
 pub fn get_peers(state: State<'_, DiscoveryState>) -> Result<Vec<Peer>, String> {
     let peers = state.peers.lock().unwrap_or_else(|e| e.into_inner());

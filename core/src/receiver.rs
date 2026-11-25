@@ -1,3 +1,4 @@
+use crate::firewall::RECEIVER_PORT;
 use crate::transfer::{
     handle_incoming_connection, make_server_endpoint, DecisionBoard,
 };
@@ -6,8 +7,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
-const PORT: u16 = 58200;
+/// je n'affiche pas plus de 3 demandes d'acceptation en même temps : les
+/// connexions suivantes sont refusées automatiquement
+const MAX_PENDING_REQUESTS: usize = 3;
 
 pub async fn start_receiver(
     ui: Arc<dyn UI>,
@@ -17,7 +21,8 @@ pub async fn start_receiver(
     registry: Arc<dyn TransferRegistry>,
 ) -> Result<(), ToolError> {
     let endpoint = make_server_endpoint().await?;
-    ui.log(&format!("Recepteur en ecoute sur le port {PORT}"));
+    ui.log(&format!("Recepteur en ecoute sur le port {RECEIVER_PORT}"));
+    let pending = Arc::new(Semaphore::new(MAX_PENDING_REQUESTS));
 
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -37,6 +42,7 @@ pub async fn start_receiver(
         let ui = ui.clone();
         let decisions = decisions.clone();
         let registry = registry.clone();
+        let pending = pending.clone();
 
         tokio::spawn(async move {
             match connecting.await {
@@ -68,6 +74,7 @@ pub async fn start_receiver(
                         total.clone(),
                         decisions,
                         registry.clone(),
+                        pending,
                     )
                     .await;
 

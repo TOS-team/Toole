@@ -26,6 +26,7 @@ pub fn run() {
             commands::remove_peer,
             commands::check_firewall,
             commands::get_device_id,
+            commands::get_receiver_port,
             commands::get_peers,
             commands::send_files,
             commands::cancel_transfer,

@@ -1,4 +1,5 @@
 use crate::file_certif::{certificat, PinnedServerVerifier};
+use crate::firewall::RECEIVER_PORT;
 use crate::{ToolError, UI};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinHandle;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -70,7 +71,6 @@ pub const CLOSE_OK: u32 = 0;
 pub const CLOSE_CANCEL: u32 = 1;
 /// délai d'attente de la décision du destinataire (émetteur et récepteur)
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
-const PORT: u16 = 58200;
 
 /// registre des demandes d'acceptation en attente : le récepteur y dépose un
 /// canal oneshot sous le transfer_id, et la commande respond_transfer le
@@ -381,7 +381,9 @@ pub async fn make_server_endpoint() -> Result<Endpoint, ToolError> {
     let server_config = ServerConfig::with_single_cert(certs, key)?;
     let mut server_config = server_config;
     server_config.transport_config(Arc::new(transport_config()));
-    let bind_addr: SocketAddr = format!("0.0.0.0:{PORT}").parse().map_err(io_err)?;
+    let bind_addr: SocketAddr = format!("0.0.0.0:{RECEIVER_PORT}")
+        .parse()
+        .map_err(io_err)?;
     let endpoint = Endpoint::server(server_config, bind_addr)?;
     Ok(endpoint)
 }
@@ -446,6 +448,7 @@ pub async fn handle_incoming_connection(
     total: Arc<AtomicU64>,
     decisions: Arc<DecisionBoard>,
     registry: Arc<dyn crate::TransferRegistry>,
+    pending: Arc<Semaphore>,
 ) -> Result<(), ToolError> {
     // je mémorise si un flux a échoué en cours de route (ex: annulation côté
     // émetteur) : dans ce cas je signalerai une erreur, pas une réception
@@ -479,6 +482,18 @@ pub async fn handle_incoming_connection(
                     // je m'enregistre pour que la croix de la carte puisse
                     // annuler cette réception depuis l'interface
                     registry.register(&header.transfer_id, stop.clone());
+
+                    // je limite les demandes simultanées : au-delà, je refuse
+                    // sans afficher de nouvelle carte (un pair ne doit pas
+                    // pouvoir inonder l'interface)
+                    let _permit = match pending.try_acquire() {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            let _ = write_all_timeout(&mut send, &[REFUSE]).await;
+                            let _ = send.finish();
+                            return Err(ToolError::Refused);
+                        }
+                    };
 
                     // je demande la décision à l'utilisateur et j'attends sa réponse
                     ui.transfert_incoming(
