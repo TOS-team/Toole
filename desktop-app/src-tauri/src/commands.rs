@@ -344,6 +344,10 @@ pub async fn send_files(
 
     let peers = Arc::new(Mutex::new(Vec::new()));
     let ui: Arc<dyn UI> = Arc::new(AppUI { peers, window });
+    // je garde une poignée pour prévenir l'interface si l'envoi échoue avant
+    // l'en-tête (pair injoignable, pare-feu) : sinon la carte reste « en
+    // attente » indéfiniment, ce qui ressemble à un blocage
+    let ui_err = ui.clone();
     let transfer_id_clone = transfer_id.clone();
     let stop_clone = stop.clone();
     let active = state.active.clone();
@@ -354,6 +358,9 @@ pub async fn send_files(
             .await
         {
             eprintln!("Sender error: {e}");
+            // les chemins qui notifient déjà l'interface retournent Ok(()) :
+            // pas de double événement d'erreur
+            ui_err.transfert_error(&tid, &e);
         }
         // l'envoi est terminé (succès, erreur ou annulation) : je retire
         // l'entrée du registre, sinon la map grossit à chaque transfert
