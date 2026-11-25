@@ -290,14 +290,19 @@ pub fn check_firewall() -> Result<serde_json::Value, String> {
     {
         // je vérifie si la règle créée par l'installeur NSIS existe : la
         // sortie est locale-dépendante, je me base sur le code de sortie
-        // (0 = règle trouvée) et sur la présence du nom de la règle
+        // (0 = règle trouvée) et sur la présence du nom de la règle. Le nom
+        // est ASCII pour ne pas dépendre de l'encodage NSIS.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut ports_open = false;
         if let Ok(out) = std::process::Command::new("netsh")
-            .args(["advfirewall", "firewall", "show", "rule", "name=Toolé UDP"])
+            .args(["advfirewall", "firewall", "show", "rule", "name=Toole UDP"])
+            // j'évite l'ouverture fugace d'une console dans une app GUI
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
-            ports_open = out.status.success()
-                && String::from_utf8_lossy(&out.stdout).contains("Toolé UDP");
+            ports_open =
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Toole UDP");
         }
         let status = FirewallStatus {
             os: "windows".to_string(),

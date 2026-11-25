@@ -31,13 +31,15 @@ pub struct FirewallStatus {
 //   58200/udp                  ALLOW       Anywhere (v6)
 pub fn ufw_ports_open(status: &str) -> (bool, bool) {
     let active = status.lines().any(|l| l.trim().starts_with("Status: active"));
+    let discovery = format!("{DISCOVERY_PORT}/udp");
+    let receiver = format!("{RECEIVER_PORT}/udp");
     let mut udp = false;
     let mut tcp = false;
     for l in status.lines() {
         let t = l.trim();
-        if let Some(rest) = t.strip_prefix("58199/udp") {
+        if let Some(rest) = t.strip_prefix(&discovery) {
             udp = rest.trim_start().starts_with("ALLOW");
-        } else if let Some(rest) = t.strip_prefix("58200/udp") {
+        } else if let Some(rest) = t.strip_prefix(&receiver) {
             tcp = rest.trim_start().starts_with("ALLOW");
         }
     }
@@ -73,8 +75,10 @@ pub fn commands_for(fw: &str) -> Vec<String> {
             "sudo firewall-cmd --reload".to_string(),
         ],
         "windows" => vec![
+            // nom ASCII (encodage NSIS) et profil public inclus : un Wi-Fi
+            // domestique est souvent classé « Public » par Windows
             format!(
-                "netsh advfirewall firewall add rule name=\"Toolé UDP\" dir=in action=allow protocol=UDP localport={DISCOVERY_PORT},{RECEIVER_PORT} profile=private,domain"
+                "netsh advfirewall firewall add rule name=\"Toole UDP\" dir=in action=allow protocol=UDP localport={DISCOVERY_PORT},{RECEIVER_PORT} profile=private,domain,public"
             ),
         ],
         _ => vec![],
