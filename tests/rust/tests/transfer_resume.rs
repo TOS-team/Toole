@@ -5,6 +5,7 @@
 // modifiée invalide la reprise. Je vérifie aussi qu'un fichier final existant
 // n'est jamais écrasé.
 
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -174,5 +175,61 @@ async fn should_ne_pas_ecraser_un_fichier_existant() {
     assert!(
         files_equal(&src, &dest.join("gros (1).bin")),
         "la réception doit utiliser un nom libre"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_gerer_une_taille_superieure_a_4_gio() {
+    // je teste les tailles > 4 Gio sans transférer 4 Gio : source creuse et
+    // `.part` creux de 4 Gio, la reprise ne fait envoyer que le dernier octet.
+    // Cela vérifie que taille, offset et longueur restent en u64.
+    let _guard = toole_tests::common::PORT_LOCK.lock().await;
+
+    const FOUR_GIB: u64 = 4 * 1024 * 1024 * 1024;
+    const SIZE: u64 = FOUR_GIB + 1;
+
+    let dir = temp_dir("resume-4gib");
+    let src = dir.path().join("enorme.bin");
+    {
+        let mut f = std::fs::File::create(&src).unwrap();
+        f.set_len(SIZE).unwrap();
+        f.seek(SeekFrom::Start(FOUR_GIB)).unwrap();
+        f.write_all(&[0xAB]).unwrap();
+    }
+
+    let dest = dir.path().join("dest");
+    std::fs::create_dir_all(&dest).unwrap();
+    {
+        let f = std::fs::File::create(dest.join("enorme.bin.part")).unwrap();
+        f.set_len(FOUR_GIB).unwrap();
+    }
+    std::fs::write(
+        dest.join("enorme.bin.part.meta"),
+        serde_json::json!({
+            "size": SIZE,
+            "modified_secs": modified_secs(&src),
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let ui = Arc::new(MockUI::new());
+    let recv_task = start_and_send(dest.clone(), src.clone(), ui).await;
+    let _ = recv_task.await;
+
+    let final_path = dest.join("enorme.bin");
+    assert_eq!(
+        std::fs::metadata(&final_path).unwrap().len(),
+        SIZE,
+        "la taille finale doit rester en u64 au-delà de 4 Gio"
+    );
+
+    let mut f = std::fs::File::open(&final_path).unwrap();
+    f.seek(SeekFrom::Start(FOUR_GIB)).unwrap();
+    let mut last = [0u8; 1];
+    f.read_exact(&mut last).unwrap();
+    assert_eq!(
+        last[0], 0xAB,
+        "le dernier octet doit être celui de la source"
     );
 }
