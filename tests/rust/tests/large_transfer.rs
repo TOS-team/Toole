@@ -67,12 +67,7 @@ fn advance_progress(sent: u64, len: u64) -> Option<u64> {
 #[test]
 fn should_calculer_offsets_et_blocs_au_dela_de_32_gio() {
     let total_32gib = 33 * GIB;
-    let cases = [
-        (1u64 << 32) + 17,
-        1u64 << 35,
-        total_32gib,
-        u64::MAX - 1,
-    ];
+    let cases = [(1u64 << 32) + 17, 1u64 << 35, total_32gib, u64::MAX - 1];
 
     for total in cases {
         let count = chunk_count(total);
@@ -103,11 +98,7 @@ fn should_calculer_offsets_et_blocs_au_dela_de_32_gio() {
 
     // verification explicite aux frontieres symboliques demandees
     for total in [1u64 << 32, 1u64 << 35, u64::MAX - 1] {
-        let around = if total > 1 {
-            total - 1
-        } else {
-            0
-        };
+        let around = if total > 1 { total - 1 } else { 0 };
         let (start, len) = chunk_at(total, around).expect("dernier octet dans un bloc");
         assert_eq!(start + len as u64, total);
         assert!(len > 0 && len as u64 <= CHUNK);
@@ -118,6 +109,24 @@ fn should_calculer_offsets_et_blocs_au_dela_de_32_gio() {
         let (start, len) = chunk_at(boundary + 1, boundary).unwrap();
         assert_eq!(start, boundary);
         assert_eq!(len, 1);
+    }
+
+    // progression par blocs a travers 2^32, 2^35 et u64::MAX - 1 : aucun
+    // retour a zero, aucun debordement et la derniere etape atteint la taille
+    for size in [1u64 << 32, 1u64 << 35, u64::MAX - 1] {
+        let mut pos = size - 2 * CHUNK - 7;
+        let mut steps = 0u64;
+        while pos < size {
+            let len = (size - pos).min(CHUNK);
+            let next = advance_progress(pos, len)
+                .expect("la progression ne doit pas deborder avant la fin");
+            assert!(next > pos, "la progression doit toujours avancer");
+            pos = next;
+            steps += 1;
+        }
+        assert_eq!(pos, size, "la progression doit finir exactement a {size}");
+        assert_eq!(steps, 3, "deux blocs complets puis le reliquat de 7 octets");
+        assert!(pos >= 1u64 << 32);
     }
 }
 
@@ -194,10 +203,7 @@ struct VirtualReader {
 
 impl VirtualReader {
     fn new(offset: u64, total: u64) -> Self {
-        Self {
-            pos: offset,
-            total,
-        }
+        Self { pos: offset, total }
     }
 
     fn read_next(&mut self, buf: &mut [u8]) -> usize {
@@ -205,10 +211,7 @@ impl VirtualReader {
             return 0;
         }
         let n = ((self.total - self.pos).min(buf.len() as u64)) as usize;
-        let mut state = self
-            .pos
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            ^ 0xA5A5_5A5A_C3C3_3C3C;
+        let mut state = self.pos.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A_C3C3_3C3C;
         for byte in &mut buf[..n] {
             state ^= state << 13;
             state ^= state >> 7;
