@@ -85,7 +85,7 @@ fn should_calculer_offsets_et_blocs_au_dela_de_32_gio() {
         assert!(last < total, "le dernier bloc doit commencer avant la fin");
         let last_len = total - last;
         assert!(
-            last_len >= 1 && last_len <= CHUNK,
+            (1..=CHUNK).contains(&last_len),
             "longueur du dernier bloc invalide pour {total}: {last_len}"
         );
         assert_eq!(chunk_at(total, last), Some((last, last_len as u32)));
@@ -98,7 +98,7 @@ fn should_calculer_offsets_et_blocs_au_dela_de_32_gio() {
 
     // verification explicite aux frontieres symboliques demandees
     for total in [1u64 << 32, 1u64 << 35, u64::MAX - 1] {
-        let around = if total > 1 { total - 1 } else { 0 };
+        let around = total.saturating_sub(1);
         let (start, len) = chunk_at(total, around).expect("dernier octet dans un bloc");
         assert_eq!(start + len as u64, total);
         assert!(len > 0 && len as u64 <= CHUNK);
@@ -396,8 +396,12 @@ async fn should_transferer_virtuellement_au_dela_de_32_gio_et_comparer_le_hash()
     const TOTAL: u64 = 33 * GIB + 123;
     const OFFSET: u64 = TOTAL - TAIL;
 
-    assert!(TOTAL > 32 * GIB);
-    assert!(OFFSET > 1u64 << 35);
+    const {
+        assert!(TOTAL > 32 * GIB);
+    }
+    const {
+        assert!(OFFSET > 1u64 << 35);
+    }
 
     run_virtual_loopback(TOTAL, OFFSET, "large-virtuel").await;
 }
