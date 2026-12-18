@@ -115,7 +115,7 @@ async fn should_ignorer_un_part_si_la_source_a_change() {
 
     let dir = temp_dir("resume-stale");
     let src = dir.path().join("gros.bin");
-    let data = write_random_file(&src, TOTAL);
+    write_random_file(&src, TOTAL);
     let dest = dir.path().join("dest");
     std::fs::create_dir_all(&dest).unwrap();
 
