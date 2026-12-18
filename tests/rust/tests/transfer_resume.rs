@@ -119,8 +119,10 @@ async fn should_ignorer_un_part_si_la_source_a_change() {
     let dest = dir.path().join("dest");
     std::fs::create_dir_all(&dest).unwrap();
 
-    // état incohérent : la date enregistrée ne correspond pas à la source
-    std::fs::write(dest.join("gros.bin.part"), &data[..PREFIX]).unwrap();
+    // état incohérent : la date enregistrée ne correspond pas à la source,
+    // et le préfixe du .part est volontairement corrompu pour prouver que le
+    // récepteur l'ignore et réécrit tout depuis zéro
+    std::fs::write(dest.join("gros.bin.part"), vec![0xA5u8; PREFIX]).unwrap();
     std::fs::write(
         dest.join("gros.bin.part.meta"),
         serde_json::json!({
@@ -140,16 +142,8 @@ async fn should_ignorer_un_part_si_la_source_a_change() {
         "le fichier final doit être identique à la source après redémarrage"
     );
 
-    // la reprise a été refusée : la progression repart de zéro
-    let state = ui.state.lock().unwrap();
-    assert!(
-        state
-            .file_progress
-            .iter()
-            .any(|(_, sent, _)| *sent < PREFIX as u64),
-        "la progression doit repartir de zéro, j'ai {:?}",
-        state.file_progress
-    );
+    // si la reprise périmée avait été acceptée, le préfixe corrompu du .part
+    // serait resté dans le fichier final et files_equal aurait échoué
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
