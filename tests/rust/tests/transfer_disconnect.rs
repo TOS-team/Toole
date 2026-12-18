@@ -4,8 +4,8 @@
 //   - le récepteur disparaît en plein transfert (fermeture brutale) → le
 //     sender doit notifier une erreur, jamais une complétion
 //   - l'émetteur disparaît en plein transfert (tâche avortée) → le récepteur
-//     doit notifier une erreur (jamais une réception) et supprimer le fichier
-//     partiel du dossier de destination
+//     doit notifier une erreur (jamais une réception) et conserver le `.part`
+//     pour permettre une reprise, sans exposer de fichier final tronqué
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use toole_core::sender::start_sender;
 use toole_core::transfer::{
-    make_client_endpoint, make_server_endpoint, read_json_line, write_json_line, ACK, BatchHeader,
-    Metadata,
+    make_client_endpoint, make_server_endpoint, read_json_line, write_json_line, BatchHeader,
+    Metadata, ACK,
 };
 use toole_tests::common::{
     shared_stop, start_receiver_task, temp_dir, wait_for_error, wait_for_log, write_random_file,
@@ -45,7 +45,10 @@ async fn should_signal_erreur_quand_le_recepteur_disparait() {
         // flux du premier fichier : je lis les métadonnées puis un morceau
         let (mut fsend, mut frecv) = connecting.accept_bi().await.unwrap();
         let _meta: Metadata = read_json_line(&mut frecv).await.unwrap();
-        fsend.write_all(&[ACK]).await.unwrap();
+        // réponse métadonnées : statut + offset de reprise (0 ici)
+        let mut ack = [0u8; 9];
+        ack[0] = ACK;
+        fsend.write_all(&ack).await.unwrap();
         let mut len_buf = [0u8; 4];
         let _ = frecv.read_exact(&mut len_buf).await;
         let mut data = [0u8; 1];
@@ -137,19 +140,24 @@ async fn should_signal_erreur_et_nettoyer_quand_lemetteur_disparait() {
                 rel_path: "gros.bin".into(),
                 size: total,
                 is_dir: false,
+                modified_secs: None,
             },
         )
         .await
         .unwrap();
-        let mut ack = [0u8; 1];
+        // réponse métadonnées : 1 octet de statut + 8 octets d'offset
+        let mut ack = [0u8; 9];
         fr.read_exact(&mut ack).await.unwrap();
+        assert_eq!(ack[0], ACK);
 
         // j'envoie quelques Mo puis je disparais sans fermeture propre : le
         // récepteur ne reçoit plus rien et doit détecter la perte via le
         // timeout d'idle QUIC (~15 s)
         let chunk = vec![0xABu8; 1024 * 1024];
         for _ in 0..3 {
-            fs.write_all(&(chunk.len() as u32).to_be_bytes()).await.unwrap();
+            fs.write_all(&(chunk.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
             fs.write_all(&chunk).await.unwrap();
         }
         drop(connection);
@@ -172,10 +180,14 @@ async fn should_signal_erreur_et_nettoyer_quand_lemetteur_disparait() {
         );
     }
 
-    // le fichier partiel doit avoir été supprimé du dossier de destination
+    // je conserve le `.part` pour la reprise, mais jamais sous le nom final
     assert!(
         !dest.join("gros.bin").exists(),
-        "le fichier partiel doit être supprimé après une interruption"
+        "aucun fichier final ne doit apparaître après une interruption"
+    );
+    assert!(
+        dest.join("gros.bin.part").exists(),
+        "le .part doit être conservé pour permettre une reprise"
     );
 
     stop.store(true, Ordering::Relaxed);

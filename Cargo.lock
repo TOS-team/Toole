@@ -4661,6 +4661,7 @@ dependencies = [
 name = "toole_tests"
 version = "2.0.0"
 dependencies = [
+ "quinn",
  "serde_json",
  "tempfile",
  "tokio",

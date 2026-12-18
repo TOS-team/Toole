@@ -1,18 +1,20 @@
 use crate::file_certif::{certificat, PinnedServerVerifier};
+use crate::firewall::RECEIVER_PORT;
 use crate::{ToolError, UI};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Error as IoError;
+use std::io::SeekFrom;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::fs;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::oneshot;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinHandle;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -21,6 +23,18 @@ pub struct Metadata {
     pub rel_path: String,
     pub size: u64,
     pub is_dir: bool,
+    /// date de modification de la source (secondes Unix) : elle permet au
+    /// récepteur de refuser une reprise sur un fichier modifié entre-temps
+    #[serde(default)]
+    pub modified_secs: Option<u64>,
+}
+
+/// état persisté à côté du `.part` pour valider une reprise : je ne reprends
+/// que si la taille et la date de modification correspondent encore
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+struct PartMeta {
+    size: u64,
+    modified_secs: Option<u64>,
 }
 
 /// en-tête de lot envoyé par l'émetteur sur le premier flux de la connexion :
@@ -40,6 +54,12 @@ pub struct BatchHeader {
 }
 
 const CHUNK_SIZE: usize = 1_048_576; // 1 Mo
+/// taille maximale d'une ligne JSON (métadonnées, en-tête de lot) : au-delà,
+/// le pair est bogué ou malveillant et je refuse avant d'allouer sans borne
+const MAX_JSON_LINE: usize = 1_048_576;
+/// délai applicatif maximal sans progression sur une lecture/écriture réseau :
+/// le keep-alive QUIC ne suffit pas si l'application du pair est figée
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ACK: u8 = 0x01;
 const COMPLETE: u8 = 0x02;
 /// réponse du récepteur pour refuser le transfert à la demande d'acceptation
@@ -51,7 +71,6 @@ pub const CLOSE_OK: u32 = 0;
 pub const CLOSE_CANCEL: u32 = 1;
 /// délai d'attente de la décision du destinataire (émetteur et récepteur)
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
-const PORT: u16 = 58200;
 
 /// registre des demandes d'acceptation en attente : le récepteur y dépose un
 /// canal oneshot sous le transfer_id, et la commande respond_transfer le
@@ -197,6 +216,156 @@ pub fn io_err<E: std::fmt::Display>(e: E) -> ToolError {
     IoError::other(e.to_string()).into()
 }
 
+/// je construis le chemin de destination à partir d'un chemin relatif fourni
+/// par le pair : uniquement des composants normaux, jamais de racine, de `..`,
+/// de préfixe Windows ni de flux NTFS. Sans ça, `../x` ou `C:\x` écrirait
+/// hors du dossier de réception.
+/// je borne chaque lecture réseau : un pair figé mais toujours connecté ne
+/// doit pas bloquer le transfert indéfiniment
+async fn read_exact_timeout(recv: &mut RecvStream, buf: &mut [u8]) -> Result<(), ToolError> {
+    match tokio::time::timeout(IO_TIMEOUT, recv.read_exact(buf)).await {
+        Ok(r) => r.map_err(quinn_to_err),
+        Err(_) => Err(io_err("delai reseau depasse (pair fige ?)")),
+    }
+}
+
+/// idem pour les écritures : la contre-pression QUIC peut bloquer
+/// indéfiniment si le récepteur n'absorbe plus les octets
+async fn write_all_timeout(send: &mut SendStream, buf: &[u8]) -> Result<(), ToolError> {
+    match tokio::time::timeout(IO_TIMEOUT, send.write_all(buf)).await {
+        Ok(r) => r.map_err(write_quinn_to_err),
+        Err(_) => Err(io_err("delai reseau depasse (pair fige ?)")),
+    }
+}
+
+/// je réponds à une métadonnée avec le statut ET l'offset déjà reçu : le
+/// récepteur indique à l'émetteur où reprendre, et l'émetteur fait un seek
+pub(crate) async fn read_ack_offset(recv: &mut RecvStream) -> Result<(u8, u64), ToolError> {
+    let mut buf = [0u8; 9];
+    read_exact_timeout(recv, &mut buf).await?;
+    let offset = u64::from_be_bytes(
+        buf[1..]
+            .try_into()
+            .map_err(|_| io_err("reponse de metadonnee invalide"))?,
+    );
+    Ok((buf[0], offset))
+}
+
+pub(crate) async fn write_ack_offset(
+    send: &mut SendStream,
+    status: u8,
+    offset: u64,
+) -> Result<(), ToolError> {
+    let mut buf = [0u8; 9];
+    buf[0] = status;
+    buf[1..].copy_from_slice(&offset.to_be_bytes());
+    write_all_timeout(send, &buf).await
+}
+
+/// chemin du fichier d'état associé au `.part`
+fn part_meta_path(part: &Path) -> PathBuf {
+    let mut name = part.as_os_str().to_os_string();
+    name.push(".meta");
+    PathBuf::from(name)
+}
+
+/// je détermine l'offset de reprise : seulement si le `.part` existe, que sa
+/// taille est cohérente avec l'annonce et que la source n'a pas changé
+async fn resume_offset(part: &Path, metadata: &Metadata) -> u64 {
+    let Ok(part_meta) = fs::metadata(part).await else {
+        return 0;
+    };
+    let len = part_meta.len();
+    if len == 0 || len > metadata.size {
+        return 0;
+    }
+
+    let Ok(raw) = fs::read(part_meta_path(part)).await else {
+        return 0;
+    };
+    let Ok(saved) = serde_json::from_slice::<PartMeta>(&raw) else {
+        return 0;
+    };
+    let expected = PartMeta {
+        size: metadata.size,
+        modified_secs: metadata.modified_secs,
+    };
+    if saved != expected || metadata.modified_secs.is_none() {
+        return 0;
+    }
+
+    len
+}
+
+/// je reçois dans `<nom>.part` puis je renomme à la fin : le nom final
+/// n'apparaît jamais à moitié écrit, et un échec ne détruit pas un fichier
+/// existant du même nom
+fn part_path(final_path: &Path) -> PathBuf {
+    let name = final_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "fichier".to_string());
+    final_path.with_file_name(format!("{name}.part"))
+}
+
+/// je choisis un nom final libre (`nom (1).ext`) plutôt que d'écraser un
+/// fichier déjà présent dans le dossier de réception
+async fn unique_final_path(path: &Path) -> PathBuf {
+    if !matches!(fs::try_exists(path).await, Ok(true)) {
+        return path.to_path_buf();
+    }
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "fichier".to_string());
+    let ext = path.extension().map(|e| e.to_string_lossy().to_string());
+
+    let mut i = 1;
+    loop {
+        let candidate = match &ext {
+            Some(ext) => parent.join(format!("{stem} ({i}).{ext}")),
+            None => parent.join(format!("{stem} ({i})")),
+        };
+        if !matches!(fs::try_exists(&candidate).await, Ok(true)) {
+            return candidate;
+        }
+        i += 1;
+    }
+}
+
+pub fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, ToolError> {
+    if rel.trim().is_empty() {
+        return Err(io_err("chemin de fichier vide"));
+    }
+
+    let mut out = base.to_path_buf();
+    let mut components = 0;
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(name) => {
+                let name = name.to_string_lossy();
+                // je refuse aussi les séparateurs et le « : » bruts : selon
+                // l'OS qui a produit le chemin, ils peuvent devenir un chemin
+                // absolu ou un flux alternatif une fois interprétés
+                if name.contains('\\') || name.contains(':') {
+                    return Err(io_err(format!("chemin refuse : {rel}")));
+                }
+                out.push(name.as_ref());
+                components += 1;
+            }
+            _ => return Err(io_err(format!("chemin refuse : {rel}"))),
+        }
+    }
+
+    if components == 0 {
+        return Err(io_err(format!("chemin refuse : {rel}")));
+    }
+
+    Ok(out)
+}
+
 pub async fn make_server_endpoint() -> Result<Endpoint, ToolError> {
     let (cert_pem, key_pem) = certificat().await?;
     let mut cert_reader = std::io::BufReader::new(cert_pem.as_bytes());
@@ -212,7 +381,7 @@ pub async fn make_server_endpoint() -> Result<Endpoint, ToolError> {
     let server_config = ServerConfig::with_single_cert(certs, key)?;
     let mut server_config = server_config;
     server_config.transport_config(Arc::new(transport_config()));
-    let bind_addr: SocketAddr = format!("0.0.0.0:{PORT}").parse().map_err(io_err)?;
+    let bind_addr: SocketAddr = format!("0.0.0.0:{RECEIVER_PORT}").parse().map_err(io_err)?;
     let endpoint = Endpoint::server(server_config, bind_addr)?;
     Ok(endpoint)
 }
@@ -277,6 +446,7 @@ pub async fn handle_incoming_connection(
     total: Arc<AtomicU64>,
     decisions: Arc<DecisionBoard>,
     registry: Arc<dyn crate::TransferRegistry>,
+    pending: Arc<Semaphore>,
 ) -> Result<(), ToolError> {
     // je mémorise si un flux a échoué en cours de route (ex: annulation côté
     // émetteur) : dans ce cas je signalerai une erreur, pas une réception
@@ -311,6 +481,18 @@ pub async fn handle_incoming_connection(
                     // annuler cette réception depuis l'interface
                     registry.register(&header.transfer_id, stop.clone());
 
+                    // je limite les demandes simultanées : au-delà, je refuse
+                    // sans afficher de nouvelle carte (un pair ne doit pas
+                    // pouvoir inonder l'interface)
+                    let _permit = match pending.try_acquire() {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            let _ = write_all_timeout(&mut send, &[REFUSE]).await;
+                            let _ = send.finish();
+                            return Err(ToolError::Refused);
+                        }
+                    };
+
                     // je demande la décision à l'utilisateur et j'attends sa réponse
                     ui.transfert_incoming(
                         &header.transfer_id,
@@ -318,11 +500,12 @@ pub async fn handle_incoming_connection(
                         header.total_bytes,
                         header.files.clone(),
                     );
-                    let decision = await_decision(&decisions, &header.transfer_id, &stop, &connection).await;
+                    let decision =
+                        await_decision(&decisions, &header.transfer_id, &stop, &connection).await;
 
                     match decision {
                         Decision::Accepted => {
-                            send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+                            write_all_timeout(&mut send, &[ACK]).await?;
                             send.finish()?;
                             ui.show_progress_bar(&header.transfer_id);
                         }
@@ -333,7 +516,7 @@ pub async fn handle_incoming_connection(
                             // flux encore en transit, et l'émetteur notifierait
                             // « annulé » au lieu de « refusé ». C'est l'émetteur
                             // qui ferme, une fois le REFUSE lu.
-                            if send.write_all(&[REFUSE]).await.is_err() {
+                            if write_all_timeout(&mut send, &[REFUSE]).await.is_err() {
                                 // l'émetteur a déjà fermé (annulation pendant
                                 // l'attente) : le refus n'a plus de sens
                                 return Err(ToolError::RemoteCancel);
@@ -468,51 +651,51 @@ async fn await_decision(
     if decisions.auto_accept() {
         return Decision::Accepted;
     }
-let mut rx = decisions.register(transfer_id);
-        let deadline = Instant::now() + DECISION_TIMEOUT;
-        let mut closed = Box::pin(connection.closed());
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                decisions.remove(transfer_id);
-                return Decision::Cancelled;
-            }
-            if Instant::now() >= deadline {
-                // le délai est écoulé : je retire la demande en attente pour ne
-                // pas laisser un canal orphelin résolvable par un clic tardif
-                decisions.remove(transfer_id);
-                return Decision::TimedOut;
-            }
-            tokio::select! {
-                r = &mut rx => {
-                    match r {
-                        Ok(true) => return Decision::Accepted,
-                        Ok(false) => return Decision::Refused,
-                        // canal fermé (app qui s'éteint) : la demande ne peut
-                        // plus être résolue, je la retire du registre
-                        Err(_) => {
-                            decisions.remove(transfer_id);
-                            return Decision::Cancelled;
-                        }
+    let mut rx = decisions.register(transfer_id);
+    let deadline = Instant::now() + DECISION_TIMEOUT;
+    let mut closed = Box::pin(connection.closed());
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            decisions.remove(transfer_id);
+            return Decision::Cancelled;
+        }
+        if Instant::now() >= deadline {
+            // le délai est écoulé : je retire la demande en attente pour ne
+            // pas laisser un canal orphelin résolvable par un clic tardif
+            decisions.remove(transfer_id);
+            return Decision::TimedOut;
+        }
+        tokio::select! {
+            r = &mut rx => {
+                match r {
+                    Ok(true) => return Decision::Accepted,
+                    Ok(false) => return Decision::Refused,
+                    // canal fermé (app qui s'éteint) : la demande ne peut
+                    // plus être résolue, je la retire du registre
+                    Err(_) => {
+                        decisions.remove(transfer_id);
+                        return Decision::Cancelled;
                     }
                 }
-                err = &mut closed => {
-                    // l'émetteur a fermé pendant l'attente : je retire la
-                    // demande et je rends la main sans attendre le timeout
-                    decisions.remove(transfer_id);
-                    let is_cancel = matches!(
-                        &err,
-                        quinn::ConnectionError::ApplicationClosed(a)
-                            if a.error_code.into_inner() == CLOSE_CANCEL as u64
-                    );
-                    if is_cancel {
-                        return Decision::RemoteCancelled;
-                    }
-                    return Decision::RemoteError;
-                }
-                _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
             }
+            err = &mut closed => {
+                // l'émetteur a fermé pendant l'attente : je retire la
+                // demande et je rends la main sans attendre le timeout
+                decisions.remove(transfer_id);
+                let is_cancel = matches!(
+                    &err,
+                    quinn::ConnectionError::ApplicationClosed(a)
+                        if a.error_code.into_inner() == CLOSE_CANCEL as u64
+                );
+                if is_cancel {
+                    return Decision::RemoteCancelled;
+                }
+                return Decision::RemoteError;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
         }
     }
+}
 
 #[allow(clippy::too_many_arguments)]
 async fn receive_one(
@@ -527,8 +710,10 @@ async fn receive_one(
     cancelled_by_peer: Arc<AtomicBool>,
 ) -> Result<(), ToolError> {
     let metadata = read_json_line::<Metadata>(&mut recv).await?;
-    let full_path = dest_dir.join(&metadata.rel_path);
-    let name = Path::new(&metadata.rel_path)
+    // je valide le chemin reçu avant tout create_dir_all / File::create :
+    // le pair ne doit jamais pouvoir sortir du dossier de réception
+    let full_path = safe_join(dest_dir, &metadata.rel_path)?;
+    let name = full_path
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| metadata.rel_path.clone());
@@ -554,29 +739,78 @@ async fn receive_one(
 
     if metadata.is_dir {
         fs::create_dir_all(&full_path).await?;
-        send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+        write_ack_offset(&mut send, ACK, 0).await?;
         send.finish()?;
         files.lock().unwrap_or_else(|e| e.into_inner()).push(name);
         return Ok(());
     }
 
-    // Ack métadonnées
-    send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
+    let part = part_path(&full_path);
 
-    let mut out_file = fs::File::create(&full_path).await?;
-    let mut received: u64 = 0;
+    // je calcule l'offset de reprise avant de répondre : l'émetteur fera un
+    // seek et n'enverra que les octets manquants. Je persiste aussi l'état
+    // (taille + mtime) pour invalider la reprise si la source a changé.
+    let resume_from = resume_offset(&part, &metadata).await;
+    let part_meta = PartMeta {
+        size: metadata.size,
+        modified_secs: metadata.modified_secs,
+    };
+    fs::write(
+        part_meta_path(&part),
+        serde_json::to_vec(&part_meta).map_err(io_err)?,
+    )
+    .await?;
+
+    let out_file = if resume_from > 0 {
+        fs::OpenOptions::new().append(true).open(&part).await?
+    } else {
+        fs::File::create(&part).await?
+    };
+
+    // Ack métadonnées + offset déjà reçu
+    write_ack_offset(&mut send, ACK, resume_from).await?;
+
+    // les octets déjà présents comptent dans la progression du lot
+    if resume_from > 0 {
+        bytes.fetch_add(resume_from, Ordering::Relaxed);
+    }
+    let mut received: u64 = resume_from;
     let mut throttle = UiThrottle::new();
+
+    // j'écris sur disque dans une tâche séparée alimentée par un canal borné :
+    // la lecture réseau et l'écriture disque se recouvrent au lieu de
+    // s'additionner (surtout utile avec un disque lent ou un antivirus)
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+    let writer = tokio::spawn(async move {
+        let mut out_file = out_file;
+        while let Some(chunk) = rx.recv().await {
+            out_file.write_all(&chunk).await?;
+        }
+        out_file.flush().await?;
+        Ok::<(), std::io::Error>(())
+    });
 
     let res: Result<(), ToolError> = async {
         while received < metadata.size {
             let mut len_buf = [0u8; 4];
-            recv.read_exact(&mut len_buf).await.map_err(quinn_to_err)?;
+            read_exact_timeout(&mut recv, &mut len_buf).await?;
             let len = u32::from_be_bytes(len_buf) as usize;
 
-            let mut data = vec![0u8; len];
-            recv.read_exact(&mut data).await.map_err(quinn_to_err)?;
+            // je borne toujours la taille lue sur le réseau : le tampon est
+            // alloué après cette vérification
+            if len == 0 || len > CHUNK_SIZE {
+                return Err(io_err(format!("bloc de taille invalide : {len}")));
+            }
+            if received + len as u64 > metadata.size {
+                return Err(io_err("bloc au-dela de la taille annoncee"));
+            }
 
-            out_file.write_all(&data).await?;
+            let mut chunk = vec![0u8; len];
+            read_exact_timeout(&mut recv, &mut chunk).await?;
+            if tx.send(chunk).await.is_err() {
+                return Err(io_err("ecriture disque interrompue"));
+            }
+
             received += len as u64;
 
             // progression cote receveur, aluminee sur celle de l'emetteur
@@ -587,36 +821,65 @@ async fn receive_one(
             }
         }
 
-        out_file.flush().await?;
+        // je ferme le canal pour que l'écrivain termine son flush
+        drop(tx);
 
         // Marqueur de complétion, puis ack final
         let mut complete = [0u8; 1];
-        recv.read_exact(&mut complete).await.map_err(quinn_to_err)?;
+        read_exact_timeout(&mut recv, &mut complete).await?;
         if complete[0] != COMPLETE {
             return Err(io_err(
                 "fin de fichier inattendue (protocole desynchronise)",
             ));
         }
-        send.write_all(&[ACK]).await.map_err(write_quinn_to_err)?;
 
-        send.finish()?;
         Ok(())
     }
     .await;
 
     match &res {
         Ok(()) => {
+            // j'attends le flush disque avant d'acquitter : un ack final ne
+            // doit jamais précéder l'écriture réelle des octets
+            match writer.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(e.into()),
+                Err(e) => return Err(io_err(e)),
+            }
+            write_all_timeout(&mut send, &[ACK]).await?;
+
+            send.finish()?;
+
+            // je ne renomme qu'une fois le fichier complet : le nom final
+            // n'apparaît jamais à moitié écrit, et je choisis un nom libre
+            // pour ne pas écraser un fichier existant
+            let final_path = unique_final_path(&full_path).await;
+            if let Err(e) = fs::rename(&part, &final_path).await {
+                let _ = fs::remove_file(&part).await;
+                let _ = fs::remove_file(part_meta_path(&part)).await;
+                return Err(e.into());
+            }
+            let _ = fs::remove_file(part_meta_path(&part)).await;
             files.lock().unwrap_or_else(|e| e.into_inner()).push(name);
         }
         Err(ToolError::RemoteCancel) => {
-            // l'émetteur a annulé : pas de nettoyage nécessaire côté récepteur
-            // (je ne laisse pas de réception tronquée : je signale l'annulation)
+            // j'arrête l'écriture en cours avant de supprimer : sous Windows
+            // un fichier encore ouvert ne peut pas être retiré
+            writer.abort();
+            let _ = writer.await;
+            // annulation explicite : je supprime le partiel, je ne laisse
+            // jamais de réception tronquée
+            let _ = fs::remove_file(&part).await;
+            let _ = fs::remove_file(part_meta_path(&part)).await;
             cancelled_by_peer.store(true, Ordering::Relaxed);
         }
         Err(_) => {
-            // je supprime le fichier partiel : jamais de réception tronquée
-            // dans le dossier de destination
-            let _ = fs::remove_file(&full_path).await;
+            // échec réseau : j'arrête l'écriture et je conserve le `.part`
+            // avec son état pour qu'un nouvel envoi du même fichier puisse
+            // reprendre à cet offset ; le nom final reste absent, donc pas
+            // de réception tronquée
+            writer.abort();
+            let _ = writer.await;
         }
     }
     res
@@ -629,11 +892,14 @@ pub async fn read_json_line<T: for<'de> Deserialize<'de>>(
     let mut byte = [0u8; 1];
 
     loop {
-        recv.read_exact(&mut byte).await.map_err(quinn_to_err)?;
+        read_exact_timeout(recv, &mut byte).await?;
         if byte[0] == b'\n' {
             break;
         }
         buf.push(byte[0]);
+        if buf.len() > MAX_JSON_LINE {
+            return Err(io_err("ligne JSON trop longue"));
+        }
     }
 
     serde_json::from_slice(&buf).map_err(io_err)
@@ -704,11 +970,11 @@ pub async fn send_entry(
             rel_path,
             size: 0,
             is_dir: true,
+            modified_secs: None,
         };
         write_json_line(&mut send, &metadata).await?;
-        let mut ack = [0u8; 1];
-        recv.read_exact(&mut ack).await.map_err(quinn_to_err)?;
-        if ack[0] != ACK {
+        let (status, _offset) = read_ack_offset(&mut recv).await?;
+        if status != ACK {
             return Err(io_err("dossier rejete par le receveur"));
         }
         send.finish()?;
@@ -720,26 +986,41 @@ pub async fn send_entry(
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_else(|| rel_path.clone());
 
-    let size = fs::metadata(&abs_path).await?.len();
+    let file_meta = fs::metadata(&abs_path).await?;
+    let size = file_meta.len();
+    let modified_secs = file_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
     let metadata = Metadata {
         transfer_id: transfer_id.clone(),
         rel_path,
         size,
         is_dir: false,
+        modified_secs,
     };
     write_json_line(&mut send, &metadata).await?;
 
-    // Ack métadonnées
-    let mut ack = [0u8; 1];
-    recv.read_exact(&mut ack).await.map_err(quinn_to_err)?;
-    if ack[0] != ACK {
+    // Ack métadonnées + offset de reprise éventuel
+    let (status, offset) = read_ack_offset(&mut recv).await?;
+    if status != ACK {
         return Err(io_err("metadonnees rejetees par le receveur"));
+    }
+    if offset > size {
+        return Err(io_err("offset de reprise superieur a la taille du fichier"));
     }
 
     // Chunks — pas d'ack par chunk : QUIC assure la fiabilite, on pipeline
     let mut file = fs::File::open(&abs_path).await?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset)).await?;
+        // les octets déjà présents chez le récepteur comptent dans la
+        // progression globale de ce nouveau transfert
+        bytes_sent_counter.fetch_add(offset, Ordering::Relaxed);
+    }
     let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut file_sent: u64 = 0;
+    let mut file_sent: u64 = offset;
     let mut throttle = UiThrottle::new();
 
     loop {
@@ -753,10 +1034,8 @@ pub async fn send_entry(
             break;
         }
 
-        send.write_all(&(n as u32).to_be_bytes())
-            .await
-            .map_err(write_quinn_to_err)?;
-        send.write_all(&buf[..n]).await.map_err(write_quinn_to_err)?;
+        write_all_timeout(&mut send, &(n as u32).to_be_bytes()).await?;
+        write_all_timeout(&mut send, &buf[..n]).await?;
 
         // Progression globale cumulee (lot) + per-fichier
         file_sent += n as u64;
@@ -768,11 +1047,11 @@ pub async fn send_entry(
     }
 
     // Marqueur de complétion
-    send.write_all(&[COMPLETE]).await.map_err(write_quinn_to_err)?;
+    write_all_timeout(&mut send, &[COMPLETE]).await?;
 
     // Ack final
     let mut final_ack = [0u8; 1];
-    recv.read_exact(&mut final_ack).await.map_err(quinn_to_err)?;
+    read_exact_timeout(&mut recv, &mut final_ack).await?;
     send.finish()?;
 
     if final_ack[0] != ACK {
@@ -782,9 +1061,12 @@ pub async fn send_entry(
     Ok(())
 }
 
-pub async fn write_json_line<T: Serialize>(send: &mut SendStream, value: &T) -> Result<(), ToolError> {
+pub async fn write_json_line<T: Serialize>(
+    send: &mut SendStream,
+    value: &T,
+) -> Result<(), ToolError> {
     let mut encoded = serde_json::to_vec(value).map_err(io_err)?;
     encoded.push(b'\n');
-    send.write_all(&encoded).await.map_err(write_quinn_to_err)?;
+    write_all_timeout(send, &encoded).await?;
     Ok(())
 }
