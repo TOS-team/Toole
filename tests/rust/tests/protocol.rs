@@ -22,6 +22,7 @@ fn should_serialiser_et_deserialiser_metadata() {
         rel_path: "dossier/photo.png".into(),
         size: 42_000,
         is_dir: false,
+        modified_secs: None,
     };
 
     let json = serde_json::to_vec(&original).unwrap();
@@ -81,6 +82,7 @@ async fn should_lire_une_ligne_json_sur_un_flux_quic() {
         rel_path: "fichier.txt".into(),
         size: 10,
         is_dir: false,
+        modified_secs: None,
     };
     let mut line = serde_json::to_vec(&meta).unwrap();
     line.push(b'\n');

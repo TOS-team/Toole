@@ -11,11 +11,22 @@ pub enum ToolError {
     #[error("Failed to get app directories")]
     AppDirError,
 
-    #[error("QUIC error: {0}")]
-    QuinnError(String),
+    // je conserve le type QUIC d'origine dans chaque variante : un message
+    // aplati en String perd le code d'erreur et complique le diagnostic
+    #[error("QUIC connection error: {0}")]
+    ConnectionError(#[from] quinn::ConnectionError),
 
-    #[error("Transfer error: {0}")]
-    TransferError(String),
+    #[error("QUIC write error: {0}")]
+    WriteError(#[from] quinn::WriteError),
+
+    #[error("QUIC read error: {0}")]
+    ReadError(#[from] quinn::ReadError),
+
+    #[error("QUIC read exact error: {0}")]
+    ReadExactError(#[from] quinn::ReadExactError),
+
+    #[error("Certificate error: {0}")]
+    CertError(#[from] rcgen::Error),
 
     #[error("Transfert annulé par l'utilisateur")]
     Cancelled,
@@ -34,35 +45,4 @@ pub enum ToolError {
 
     #[error("TLS error: {0}")]
     TlsError(#[from] rustls::Error),
-}
-
-impl From<quinn::ConnectionError> for ToolError {
-    fn from(e: quinn::ConnectionError) -> Self {
-        ToolError::QuinnError(e.to_string())
-    }
-}
-
-impl From<quinn::WriteError> for ToolError {
-    fn from(e: quinn::WriteError) -> Self {
-        ToolError::QuinnError(e.to_string())
-    }
-}
-
-impl From<quinn::ReadError> for ToolError {
-    fn from(e: quinn::ReadError) -> Self {
-        ToolError::QuinnError(e.to_string())
-    }
-}
-
-// quinn::ReadExactError (pas tokio::io::ReadExactError)
-impl From<quinn::ReadExactError> for ToolError {
-    fn from(e: quinn::ReadExactError) -> Self {
-        ToolError::QuinnError(e.to_string())
-    }
-}
-
-impl From<rcgen::Error> for ToolError {
-    fn from(e: rcgen::Error) -> Self {
-        ToolError::TransferError(e.to_string())
-    }
 }

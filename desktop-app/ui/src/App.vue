@@ -23,6 +23,9 @@ import TitleBar from "./components/TitleBar.vue";
 
 const transfersStore = useTransfersStore();
 const deviceId = ref("");
+// je source le port auprès du backend au montage : une seule constante
+// côté Rust, jamais recopiée ici
+const receiverPort = ref<number | null>(null);
 const peersStore = usePeersStore();
 const filesStore = useFilesStore();
 const aboutModal = ref<InstanceType<typeof AboutModal> | null>(null);
@@ -55,9 +58,15 @@ async function sendFiles() {
   const paths = filesStore.files.map((f) => f.path);
   const names = filesStore.files.map((f) => f.name);
 
+  const port = receiverPort.value;
+  if (port === null) {
+    console.error("port du récepteur indisponible : envoi annulé");
+    return;
+  }
+
   for (const peer of peersStore.peers) {
     if (peersStore.selectedIds.has(peer.id)) {
-      const peerAddr = `${peer.addr}:58200`;
+      const peerAddr = `${peer.addr}:${port}`;
       try {
         const transferId = await invoke<string>("send_files", {
           paths,
@@ -82,6 +91,11 @@ onMounted(async () => {
     deviceId.value = await invoke<string>("get_device_id");
   } catch (e) {
     console.error("get_device_id error:", e);
+  }
+  try {
+    receiverPort.value = await invoke<number>("get_receiver_port");
+  } catch (e) {
+    console.error("get_receiver_port error:", e);
   }
   try {
     await invoke("start_discovery");

@@ -13,3 +13,5 @@ toole_core = { path = "../../core" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
 serde_json = "1"
 tempfile = "3"
+# je nomme les flux QUIC dans les tests de framing malformé
+quinn = "0.11"
