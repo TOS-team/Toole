@@ -18,7 +18,7 @@ const svg = computed(
 
 <template>
   <span
-    class="inline-flex items-center justify-center leading-none shrink-0"
+    class="i inline-flex items-center justify-center leading-none shrink-0"
     :style="{ fontSize: (size ?? 24) + 'px' }"
     aria-hidden="true"
     v-html="svg"

@@ -1,216 +1,170 @@
 <script setup lang="ts">
-// page des paramètres : thème (auto/sombre/clair), intensité et couleur du
-// halo. Je préviens App.vue quand l'utilisateur veut ouvrir la modale "à
-// propos".
+// page des paramètres : apparence, notifications, réseau et version installée
+import { onMounted, ref } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useSettingsStore, GLOW_COLORS, type ThemeMode } from "../stores/settings";
 import { useFirewallStore } from "../stores/firewall";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { useUpdaterStore } from "../stores/updater";
+import AboutModal from "./AboutModal.vue";
 import FirewallCommands from "./FirewallCommands.vue";
+import Icon from "./Icon.vue";
 import UpdatePanel from "./UpdatePanel.vue";
 
-const emit = defineEmits<{ (e: "open-about"): void }>();
-
 const settings = useSettingsStore();
-const firewallStore = useFirewallStore();
+const firewall = useFirewallStore();
+const updater = useUpdaterStore();
+const about = ref(false);
+const version = ref("");
 
 // le guide de dépannage du site officiel, section pare-feu
 const DEPANNAGE_URL = "https://toole-site.web.app/guide/index.html#/depannage";
 
-// j'analyse le pare-feu si l'app ne l'a pas encore fait (l'app le fait au
-// démarrage, mais je couvre aussi l'ouverture directe des paramètres)
-if (!firewallStore.status) {
-  firewallStore.check();
-}
-
 const themes: { id: ThemeMode; label: string }[] = [
-  { id: "auto", label: "Suivre le système" },
+  { id: "auto", label: "Système" },
   { id: "dark", label: "Sombre" },
   { id: "light", label: "Clair" },
 ];
 
-// je convertis une couleur de la palette en CSS rgb pour le swatch
-function colorStyle(id: string) {
-  const c = GLOW_COLORS.find((x) => x.id === id);
-  return c ? `rgb(${c.rgb.join(", ")})` : "#fff";
-}
+onMounted(async () => {
+  // je lis la version de la release (tauri.conf.json), jamais en dur
+  try {
+    version.value = await getVersion();
+  } catch (e) {
+    console.error("get version error:", e);
+  }
+  // l'app analyse le pare-feu au démarrage ; je couvre l'ouverture directe
+  firewall.check();
+});
 </script>
 
 <template>
-  <div class="flex-1 min-h-0 flex flex-col p-4 md:p-6 xl:p-8 overflow-y-auto">
-    <header class="mb-6 md:mb-8 flex items-center justify-between pt-4 flex-shrink-0 mx-auto w-full max-w-[560px]">
-      <div class="min-w-0">
-        <h1
-          class="text-headline-lg font-headline-lg text-on-background tracking-tight truncate"
-        >
-          Paramètres
-        </h1>
-        <p class="text-label-md font-label-md text-on-surface-variant mt-1">
-          Personnalisez l'interface
-        </p>
+  <section class="pg">
+    <header>
+      <div>
+        <h1>Paramètres</h1>
+        <p class="sub">Apparence, notifications et réseau</p>
       </div>
     </header>
 
-    <div class="flex flex-col gap-4 max-w-[560px] w-full mx-auto">
-      <section
-        class="bg-surface-container-high rounded-2xl border border-outline/50 p-5"
-      >
-        <h2 class="text-label-sm font-label-sm text-on-surface-variant uppercase mb-1">
-          Apparence
-        </h2>
-        <p class="text-body-md font-body-md text-on-background mb-4">
-          Thème de l'interface
+    <div class="content">
+      <div v-if="firewall.needsAction" class="sect warn" role="alert">
+        <h2>Le pare-feu empêche Toolé de recevoir</h2>
+        <p class="muted">
+          Lancez ces commandes dans un terminal{{
+            firewall.status!.os === "windows" ? " administrateur" : ""
+          }}
+          pour ouvrir les ports.
         </p>
+        <FirewallCommands :commands="firewall.status!.commands" />
+        <p class="muted small mt-3">
+          Toujours bloqué ?
+          <a href="#" @click.prevent="openUrl(DEPANNAGE_URL)">Consultez le guide de dépannage</a>
+        </p>
+      </div>
 
-        <div class="flex flex-col gap-2">
-          <div class="grid grid-cols-3 gap-2">
+      <UpdatePanel />
+
+      <div class="sect">
+        <div class="line">
+          <h2>Thème</h2>
+          <div class="seg">
             <button
               v-for="t in themes"
               :key="t.id"
               type="button"
-              class="w-full h-auto min-h-11 px-2 py-3 rounded-xl border text-center flex flex-col items-center justify-center gap-2 transition-colors cursor-pointer"
-              :class="
-                settings.theme === t.id
-                  ? 'border-primary/60 bg-primary/10 text-on-surface'
-                  : 'border-outline bg-surface-container-lowest text-on-surface-variant hover:border-outline-variant hover:text-on-surface'
-              "
+              :aria-pressed="settings.theme === t.id"
               @click="settings.theme = t.id"
             >
-              <span
-                class="h-4 w-4 rounded-full border-2 flex items-center justify-center shrink-0"
-                :class="
-                  settings.theme === t.id
-                    ? 'border-primary'
-                    : 'border-outline'
-                "
-              >
-                <span
-                  v-if="settings.theme === t.id"
-                  class="h-2 w-2 rounded-full bg-primary"
-                ></span>
-              </span>
-              <span class="text-label-sm font-label-sm leading-tight">{{ t.label }}</span>
+              {{ t.label }}
             </button>
           </div>
         </div>
-      </section>
-
-      <section
-        class="bg-surface-container-high rounded-2xl border border-outline/50 p-5"
-      >
-        <h2 class="text-label-sm font-label-sm text-on-surface-variant uppercase mb-1">
-          Luminosité
-        </h2>
-        <div class="flex items-center justify-between gap-3 mb-3">
-          <p class="text-body-md font-body-md text-on-background">
-            Lueur rouge du fond
-          </p>
-          <span class="text-label-sm font-label-sm text-on-surface-variant shrink-0">
-            {{ Math.round(settings.glow) }}%
-          </span>
+        <div class="line">
+          <h2>Couleur</h2>
+          <div class="sw">
+            <button
+              v-for="c in GLOW_COLORS"
+              :key="c.id"
+              type="button"
+              :aria-label="c.label"
+              :title="c.label"
+              :aria-pressed="settings.glowColor === c.id"
+              :style="{ background: c.accent }"
+              @click="settings.glowColor = c.id"
+            ></button>
+          </div>
         </div>
+        <div class="line">
+          <h2>Lueur du fond</h2>
+          <input v-model.number="settings.glow" type="range" min="0" max="100" aria-label="Lueur du fond" />
+        </div>
+      </div>
 
-        <input
-          type="range"
-          min="0"
-          max="100"
-          :value="settings.glow"
-          class="w-full accent-primary cursor-pointer mb-5"
-          @input="settings.glow = Number(($event.target as HTMLInputElement).value)"
-        />
-
-        <p class="text-label-md font-label-md text-on-surface-variant mb-2">
-          Couleur de la lueur
-        </p>
-        <div class="flex flex-wrap gap-2.5">
+      <div class="sect">
+        <div class="line">
+          <div class="grow">
+            <h2 id="notif-title">Notifications</h2>
+            <p class="muted small">Quand Toolé n'est pas au premier plan</p>
+          </div>
           <button
-            v-for="c in GLOW_COLORS"
-            :key="c.id"
             type="button"
-            :title="c.label"
-            aria-label="Couleur {{ c.label }}"
-            class="h-8 w-8 rounded-full border-2 transition-transform cursor-pointer"
-            :class="
-              settings.glowColor === c.id
-                ? 'scale-110'
-                : 'opacity-70 hover:scale-110 hover:opacity-100'
-            "
-            :style="{
-              backgroundColor: colorStyle(c.id),
-              borderColor: settings.glowColor === c.id ? 'var(--color-on-surface)' : 'transparent',
-            }"
-            @click="settings.glowColor = c.id"
+            class="tog"
+            role="switch"
+            aria-labelledby="notif-title"
+            :aria-checked="settings.notifications"
+            @click="settings.notifications = !settings.notifications"
           ></button>
         </div>
-      </section>
+      </div>
 
-      <section
-        class="bg-surface-container-high rounded-2xl border border-outline/50 p-5"
-      >
-        <h2 class="text-label-sm font-label-sm text-on-surface-variant uppercase mb-1">
-          Réseau
-        </h2>
-        <p class="text-body-md font-body-md text-on-background mb-3">
-          Pare-feu et ports UDP (58199 découverte, 58200 réception)
-        </p>
-
-        <div v-if="!firewallStore.status" class="text-label-md font-label-md text-on-surface-variant">
-          Analyse du pare-feu en cours…
+      <div v-if="!firewall.needsAction" class="sect">
+        <div class="line">
+          <div>
+            <h2>Réseau</h2>
+            <p class="muted small">Ports UDP 58199 et 58200</p>
+          </div>
+          <span v-if="firewall.status" class="state ok">
+            <Icon name="check" :size="15" />{{ firewall.status.active ? "Autorisés" : "Aucun pare-feu" }}
+          </span>
+          <span v-else class="muted small">
+            {{ firewall.checked ? "État inconnu" : "Vérification…" }}
+          </span>
         </div>
+      </div>
 
-        <div
-          v-else-if="firewallStore.needsAction"
-          class="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3"
-          role="alert"
-        >
-          <p class="text-[12px] font-semibold text-warning">
-            Pare-feu actif : Toolé ne recevra rien tant que les ports UDP
-            58199 / 58200 ne sont pas autorisés.
-          </p>
-          <p class="text-[11px] text-on-surface-variant mt-1">
-            Exécutez ces commandes dans un terminal (administrateur sous Windows) :
-          </p>
-          <FirewallCommands :commands="firewallStore.status.commands" />
-          <p class="text-[11px] text-on-surface-variant/70 mt-2">
-            Toujours bloqué après ces commandes ?
-            <a
-              href="#"
-              class="underline decoration-warning/60 underline-offset-2 hover:text-warning transition-colors"
-              @click.prevent="openUrl(DEPANNAGE_URL)"
-            >Consultez la section Dépannage du site.</a>
-          </p>
+      <div class="sect">
+        <div class="line">
+          <div class="grow">
+            <h2>Toolé {{ version }}</h2>
+            <p v-if="updater.status === 'error'" class="ko small" role="alert">{{ updater.error }}</p>
+            <p v-else class="muted small">
+              {{
+                updater.status === "up-to-date"
+                  ? "Dernière version installée"
+                  : "Transfert de fichiers sur le réseau local"
+              }}
+            </p>
+          </div>
+          <div class="acts">
+            <span v-if="updater.status === 'up-to-date'" class="state ok pop">
+              <Icon name="check" :size="15" />À jour
+            </span>
+            <button type="button" class="btn" @click="about = true">À propos</button>
+            <button
+              v-if="['idle', 'checking', 'error'].includes(updater.status)"
+              type="button"
+              class="btn"
+              :disabled="updater.busy"
+              @click="updater.checkForUpdate(true)"
+            >
+              {{ updater.status === "checking" ? "Recherche…" : "Rechercher une mise à jour" }}
+            </button>
+          </div>
         </div>
-
-        <div
-          v-else
-          class="flex items-center gap-2 rounded-xl border border-outline/50 bg-surface-container-lowest px-4 py-3"
-        >
-          <span class="h-2 w-2 rounded-full bg-tertiary shrink-0"></span>
-          <p class="text-label-md font-label-md text-on-surface">
-            {{
-              firewallStore.status.active
-                ? "Pare-feu actif : les ports UDP de Toolé sont autorisés."
-                : "Aucun pare-feu actif détecté."
-            }}
-          </p>
-        </div>
-      </section>
-
-      <section
-        class="bg-surface-container-high rounded-2xl border border-outline/50 p-5"
-      >
-        <h2 class="text-label-sm font-label-sm text-on-surface-variant uppercase mb-1">
-          Au sujet de
-        </h2>
-        <button
-          type="button"
-          class="w-full h-11 px-4 rounded-xl border border-outline bg-surface-container-lowest text-on-surface-variant hover:border-outline-variant hover:text-on-surface text-label-md font-label-md text-left transition-colors cursor-pointer"
-          @click="emit('open-about')"
-        >
-          À propos de Toolé
-        </button>
-      </section>
-
-      <UpdatePanel />
+      </div>
     </div>
-  </div>
+
+    <AboutModal :open="about" :version="version" @close="about = false" />
+  </section>
 </template>

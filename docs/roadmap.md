@@ -69,8 +69,8 @@
 | Miniatures et icônes par type de fichier | ✅ |
 | Tests unitaires et d'intégration (Rust + frontend) | ✅ |
 | Icône dans la barre des tâches avec progression | 🔮 |
-| Notifications système (transfert terminé, erreur) | 🔮 |
-| Reprise de transfert | 🔮 |
+| Notifications système (demande entrante, transfert terminé, erreur) | ✅ |
+| Reprise de transfert | ✅ |
 | Nom appareil personnalisable | 🔮 |
 | Gestion des erreurs utilisateur (dialogue) | 🔮 |
 

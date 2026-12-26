@@ -5,12 +5,13 @@
 // modifiée invalide la reprise. Je vérifie aussi qu'un fichier final existant
 // n'est jamais écrasé.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use toole_core::sender::start_sender;
+use toole_core::sender::{resume_sender, start_sender};
 use toole_tests::common::{
     files_equal, shared_stop, start_receiver_task, temp_dir, wait_for_log, write_random_file,
     MockUI,
@@ -226,4 +227,85 @@ async fn should_gerer_une_taille_superieure_a_4_gio() {
         last[0], 0xAB,
         "le dernier octet doit être celui de la source"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_reprendre_un_lot_sans_doubler_les_fichiers_arrives() {
+    // un lot de deux fichiers coupé après le premier : la reprise ne doit
+    // envoyer que le second, depuis son offset, sans créer « a (1).bin »
+    let _guard = toole_tests::common::PORT_LOCK.lock().await;
+
+    let dir = temp_dir("resume-lot");
+    let batch = dir.path().join("lot");
+    std::fs::create_dir_all(&batch).unwrap();
+    let (a, b) = (batch.join("a.bin"), batch.join("b.bin"));
+    let data_a = write_random_file(&a, 1024 * 1024);
+    let data_b = write_random_file(&b, TOTAL);
+
+    let dest = dir.path().join("dest");
+    let got = dest.join("lot");
+    std::fs::create_dir_all(&got).unwrap();
+    std::fs::write(got.join("a.bin"), &data_a).unwrap();
+    std::fs::write(got.join("b.bin.part"), &data_b[..PREFIX]).unwrap();
+    std::fs::write(
+        got.join("b.bin.part.meta"),
+        serde_json::json!({ "size": TOTAL as u64, "modified_secs": modified_secs(&b) }).to_string(),
+    )
+    .unwrap();
+
+    let ui = Arc::new(MockUI::new());
+    let stop = shared_stop();
+    let (recv_task, _decisions, _registry) = start_receiver_task(ui.clone(), dest, stop.clone());
+    wait_for_log(&ui, "Recepteur en ecoute", Duration::from_secs(5)).await;
+
+    let skip = HashSet::from([a.to_string_lossy().to_string()]);
+    resume_sender(
+        ui.clone(),
+        "resume-lot".into(),
+        vec![batch.clone()],
+        "127.0.0.1:58200".parse().unwrap(),
+        "test-resume".into(),
+        stop.clone(),
+        skip,
+    )
+    .await
+    .unwrap();
+    stop.store(true, Ordering::Relaxed);
+    let _ = recv_task.await;
+
+    assert!(files_equal(&b, &got.join("b.bin")));
+    assert!(files_equal(&a, &got.join("a.bin")));
+    assert!(
+        !got.join("a (1).bin").exists(),
+        "un fichier déjà arrivé ne doit pas être reçu en double"
+    );
+    let state = ui.state.lock().unwrap();
+    assert_eq!(
+        state.files_done,
+        vec![b.to_string_lossy().to_string()],
+        "seul le fichier manquant doit être envoyé"
+    );
+    assert!(state.completed.contains(&"resume-lot".to_string()));
+}
+
+#[tokio::test]
+async fn should_terminer_sans_reseau_si_tout_est_deja_arrive() {
+    // aucun récepteur n'écoute : si l'émetteur tentait de se connecter, il
+    // échouerait
+    let dir = temp_dir("resume-vide");
+    let src = dir.path().join("a.bin");
+    write_random_file(&src, 1024);
+    let ui = Arc::new(MockUI::new());
+    resume_sender(
+        ui.clone(),
+        "resume-vide".into(),
+        vec![src.clone()],
+        "127.0.0.1:9".parse().unwrap(),
+        "test-resume".into(),
+        shared_stop(),
+        HashSet::from([src.to_string_lossy().to_string()]),
+    )
+    .await
+    .unwrap();
+    assert!(ui.is_completed("resume-vide"));
 }

@@ -11,6 +11,32 @@ export const usePeersStore = defineStore("peers", () => {
   const peers = ref<Peer[]>([]);
   const selectedIds = ref<Set<string>>(new Set());
   const discoveryError = ref("");
+  // je signale une recherche en cours tant qu'aucun appareil n'a répondu : une
+  // annonce part toutes les 3 s, je laisse donc un peu plus avant de conclure
+  const scanning = ref(false);
+  let scanTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function markScanning() {
+    scanning.value = true;
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => {
+      scanning.value = false;
+    }, 4000);
+  }
+
+  // je relance la découverte (arrêt + départ) puis le polling pour rafraîchir
+  // immédiatement la liste
+  async function refresh() {
+    markScanning();
+    discoveryError.value = "";
+    try {
+      await invoke("stop_discovery");
+      await invoke("start_discovery");
+    } catch (e) {
+      console.error("restart discovery error:", e);
+    }
+    startPolling();
+  }
 
   // je ne renvoie que les appareils cochés par l'utilisateur
   const selectedPeers = computed(() =>
@@ -84,6 +110,9 @@ export const usePeersStore = defineStore("peers", () => {
     peers,
     selectedIds,
     discoveryError,
+    scanning,
+    markScanning,
+    refresh,
     selectedPeers,
     updatePeers,
     toggleSelection,

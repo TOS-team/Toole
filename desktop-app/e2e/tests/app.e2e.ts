@@ -50,32 +50,32 @@ async function clickJs(selector: string): Promise<void> {
 
 describe("Toolé e2e — front → backend", () => {
   it("démarre et rend la page d'accueil", async () => {
-    await waitForText("h1", "Bienvenue");
-    // la zone de dépôt est aussi rendue (contient « Déposer des fichiers »)
+    await waitForText("h1", "Envoyer des fichiers");
+    // la zone de dépôt est aussi rendue (contient « Déposez vos fichiers ici »)
     const drop = await textOf("main");
-    expect(drop !== null && drop.includes("Déposer des fichiers")).toBe(true);
+    expect(drop !== null && drop.includes("Déposez vos fichiers ici")).toBe(true);
   });
 
   it("affiche l'identité de la machine venue du backend (IPC réel)", async () => {
     // le champ est rempli par invoke("get_device_id") → commands.rs →
     // toole_core::utils::device_id() : s'il est non vide, tout le pont marche
-    const id = await textOf("span.text-primary.font-semibold");
-    expect(id !== null && id.length > 0).toBe(true);
+    const id = await textOf("[data-device-id]");
+    expect(id !== null && id.length > 0 && id !== "inconnu").toBe(true);
   });
 
   it("démarre la découverte : le panneau des appareils est présent", async () => {
     // le montage appelle invoke("start_discovery") puis poll get_peers toutes
     // les 2 s : le panneau doit afficher l'en-tête avec le compteur
-    await waitForText("h3", "Appareils (0)");
+    await waitForText("[data-peer-count]", "0");
   });
 
   it("navigue vers la page des transferts", async () => {
-    await clickJs('button[title="Transferts"]');
-    await waitForText("h1", "Transfert");
+    await clickJs('button[data-nav="transfers"]');
+    await waitForText("h1", "Transferts");
   });
 
   it("navigue vers la page des paramètres", async () => {
-    await clickJs('button[title="Paramètres"]');
+    await clickJs('button[data-nav="settings"]');
     await waitForText("h1", "Paramètres");
   });
 });

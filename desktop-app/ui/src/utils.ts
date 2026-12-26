@@ -1,11 +1,48 @@
 // je formate une taille en octets avec des unités décimales (×1000), comme
-// le font les systèmes de fichiers : 1024 octets = 1.0 Ko, pas 1 KiB
+// le font les systèmes de fichiers : 1000 octets = 1 Ko. J'écris la virgule
+// française et je ne garde une décimale que sous 10, où elle est utile
 export function formatSize(bytes: number): string {
-  if (bytes < 1000) return `${bytes} o`;
-  if (bytes < 1000 * 1000) return `${(bytes / 1000).toFixed(1)} Ko`;
-  if (bytes < 1000 * 1000 * 1000)
-    return `${(bytes / (1000 * 1000)).toFixed(1)} Mo`;
-  return `${(bytes / (1000 * 1000 * 1000)).toFixed(1)} Go`;
+  const units = ["o", "Ko", "Mo", "Go", "To"];
+  let value = bytes;
+  let i = 0;
+  while (value >= 1000 && i < units.length - 1) {
+    value /= 1000;
+    i++;
+  }
+  // un arrondi ne doit jamais afficher « 1000 Ko » au lieu de « 1 Mo »
+  if (i > 0 && Math.round(value) >= 1000 && i < units.length - 1) {
+    value /= 1000;
+    i++;
+  }
+  const text = i > 0 && value < 9.95 ? value.toFixed(1).replace(/\.0$/, "") : String(Math.round(value));
+  return `${text.replace(".", ",")} ${units[i]}`;
+}
+
+// j'accorde un nom avec son nombre : « 1 élément », « 3 éléments »
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n > 1 ? "s" : ""}`;
+}
+
+// je tire le nom de fichier d'un chemin, peu importe le séparateur (Windows
+// utilise « \ » : split sur "/" seul rendrait le chemin complet en nom)
+export function basename(p: string): string {
+  return p.split(/[\\/]/).pop() || p;
+}
+
+// j'arrondis le temps restant : au-delà d'une minute, les secondes ne
+// feraient que clignoter
+export function formatRemaining(seconds: number): string {
+  if (seconds < 1) return "presque fini";
+  if (seconds < 60) return `${Math.ceil(seconds)} s restantes`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min restantes`;
+  return `${Math.ceil(seconds / 3600)} h restantes`;
+}
+
+// je résume un lot par son premier nom : « rapport.pdf et 2 autres »
+export function batchTitle(files: string[] | undefined, id: string): string {
+  if (!files?.length) return `Transfert ${id.slice(0, 8)}`;
+  const first = basename(files[0]);
+  return files.length > 1 ? `${first} et ${plural(files.length - 1, "autre")}` : first;
 }
 
 // je liste les extensions que je sais reconnaître pour choisir une icône

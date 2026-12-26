@@ -45,9 +45,14 @@ export const useFilesStore = defineStore("files", () => {
     files.value = files.value.filter((f) => f.path !== path);
   }
 
+  // je remets une liste retirée par erreur (bouton « Annuler »)
+  function restore(list: FileEntry[]) {
+    files.value = list;
+  }
+
   function clearFiles() {
     files.value = [];
   }
 
-  return { files, addFiles, removeFile, clearFiles, fetchSizes };
+  return { files, addFiles, removeFile, clearFiles, restore, fetchSizes };
 });

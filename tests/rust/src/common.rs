@@ -25,6 +25,7 @@ pub struct UiState {
     pub progress_bars: Vec<u64>,
     pub file_progress: Vec<(String, u64, u64)>,
     pub completed: Vec<String>,
+    pub files_done: Vec<String>,
     pub cancelled: Vec<String>,
     pub refused: Vec<String>,
     pub errors: Vec<(String, String)>,
@@ -320,6 +321,10 @@ impl UI for MockUI {
             file_bytes_sent,
             file_total_bytes,
         ));
+    }
+
+    fn transfert_file_done(&self, _transfer_id: &str, path: &str) {
+        self.state.lock().unwrap().files_done.push(path.to_string());
     }
 
     fn transfert_cancel(&self, transfer_id: &str) {
