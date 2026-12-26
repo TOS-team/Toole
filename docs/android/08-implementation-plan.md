@@ -197,9 +197,9 @@ Corriger :
 - erreurs de progression ;
 - régressions Desktop.
 
-## 14. Règles pour OpenCode
+## 14. Règles pour l'agent ia
 
-OpenCode doit respecter les règles suivantes :
+l'agent ia doit respecter les règles suivantes :
 
 1. Lire la documentation avant toute implémentation.
 2. Inspecter le code existant avant de proposer une nouvelle architecture.
