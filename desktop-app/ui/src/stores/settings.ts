@@ -8,16 +8,17 @@ export type ThemeMode = "auto" | "dark" | "light"
 
 const KEY = "toole.settings"
 
-// la palette de halos proposée, avec l'accent CSS correspondant
+// la palette de halos proposée, avec l'accent CSS correspondant,
+// la teinte des boutons pleins et la couleur de texte lisible dessus
 export const GLOW_COLORS = [
-  { id: "red", label: "Rouge", rgb: [255, 0, 51], accent: "#ff0033" },
-  { id: "orange", label: "Orange", rgb: [255, 140, 0], accent: "#ff7a00" },
-  { id: "yellow", label: "Jaune", rgb: [255, 200, 0], accent: "#d9a100" },
-  { id: "green", label: "Vert", rgb: [0, 200, 83], accent: "#00a056" },
-  { id: "cyan", label: "Cyan", rgb: [0, 220, 220], accent: "#0099a8" },
-  { id: "blue", label: "Bleu", rgb: [70, 130, 255], accent: "#2f6bff" },
-  { id: "purple", label: "Violet", rgb: [150, 60, 255], accent: "#7c3aed" },
-  { id: "pink", label: "Rose", rgb: [255, 60, 150], accent: "#e6397a" },
+  { id: "red", label: "Rouge", rgb: [255, 0, 51], accent: "#ff0033", fill: "#e6002e", onFill: "#ffffff" },
+  { id: "orange", label: "Orange", rgb: [255, 140, 0], accent: "#ff7a00", fill: "#ff7a00", onFill: "#1c0d00" },
+  { id: "yellow", label: "Jaune", rgb: [255, 200, 0], accent: "#d9a100", fill: "#d9a100", onFill: "#1a1300" },
+  { id: "green", label: "Vert", rgb: [0, 200, 83], accent: "#00a056", fill: "#00a056", onFill: "#00140a" },
+  { id: "cyan", label: "Cyan", rgb: [0, 220, 220], accent: "#0099a8", fill: "#0099a8", onFill: "#001416" },
+  { id: "blue", label: "Bleu", rgb: [70, 130, 255], accent: "#2f6bff", fill: "#2b62ec", onFill: "#ffffff" },
+  { id: "purple", label: "Violet", rgb: [150, 60, 255], accent: "#7c3aed", fill: "#7c3aed", onFill: "#ffffff" },
+  { id: "pink", label: "Rose", rgb: [255, 60, 150], accent: "#e6397a", fill: "#d42a6a", onFill: "#ffffff" },
 ] as const
 
 export type GlowColorId = (typeof GLOW_COLORS)[number]["id"]
@@ -40,12 +41,13 @@ function loadSettings() {
         theme: parsed.theme === "dark" || parsed.theme === "light" ? parsed.theme : "auto",
         glow,
         glowColor,
+        notifications: parsed.notifications !== false,
       }
     }
   } catch {
     /* silencieux : valeurs par défaut sinon */
   }
-  return { theme: "auto" as ThemeMode, glow: 50, glowColor: "red" as GlowColorId }
+  return { theme: "auto" as ThemeMode, glow: 50, glowColor: "red" as GlowColorId, notifications: true }
 }
 
 export const useSettingsStore = defineStore("settings", () => {
@@ -53,6 +55,7 @@ export const useSettingsStore = defineStore("settings", () => {
   const theme = ref<ThemeMode>(saved.theme)
   const glow = ref<number>(saved.glow)
   const glowColor = ref<GlowColorId>(saved.glowColor)
+  const notifications = ref<boolean>(saved.notifications)
   const systemTheme = ref<"dark" | "light">("dark")
 
   // en mode auto je suis le thème du système, sinon j'applique le choix
@@ -70,6 +73,8 @@ export const useSettingsStore = defineStore("settings", () => {
     document.documentElement.style.setProperty("--glow-color", `${r}, ${g}, ${b}`)
     if (color) {
       document.documentElement.style.setProperty("--color-primary", color.accent)
+      document.documentElement.style.setProperty("--color-primary-fill", color.fill)
+      document.documentElement.style.setProperty("--color-on-primary", color.onFill)
     }
   }
 
@@ -85,7 +90,7 @@ export const useSettingsStore = defineStore("settings", () => {
   // et je persiste les préférences (avec un délai pour éviter d'écrire à
   // chaque déplacement du curseur de halo)
   watch(
-    [theme, glow, glowColor],
+    [theme, glow, glowColor, notifications],
     () => {
       try {
         localStorage.setItem(
@@ -94,6 +99,7 @@ export const useSettingsStore = defineStore("settings", () => {
             theme: theme.value,
             glow: glow.value,
             glowColor: glowColor.value,
+            notifications: notifications.value,
           }),
         )
       } catch {
@@ -103,5 +109,5 @@ export const useSettingsStore = defineStore("settings", () => {
     { deep: true },
   )
 
-  return { theme, glow, glowColor, applyTheme, applyGlow, setSystemTheme }
+  return { theme, glow, glowColor, notifications, applyTheme, applyGlow, setSystemTheme }
 })

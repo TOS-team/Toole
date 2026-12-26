@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod notify;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(notify::NotifyState::new())
         .manage(commands::DiscoveryState {
             stop_flag: Mutex::new(Arc::new(AtomicBool::new(false))),
             handle: Mutex::new(None),
@@ -31,6 +34,7 @@ pub fn run() {
             commands::send_files,
             commands::cancel_transfer,
             commands::respond_transfer,
+            commands::set_notifications,
             commands::read_clipboard,
             commands::get_file_infos,
         ])

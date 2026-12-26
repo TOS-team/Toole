@@ -2,7 +2,7 @@
 // visuel associé à un fichier)
 
 import { describe, expect, it } from "vitest";
-import { extOf, fileVisual, formatSize } from "../../../desktop-app/ui/src/utils";
+import { batchTitle, extOf, fileVisual, formatRemaining, formatSize } from "../../../desktop-app/ui/src/utils";
 
 describe("formatSize", () => {
   it("affiche les octets bruts en dessous de 1000", () => {
@@ -12,15 +12,30 @@ describe("formatSize", () => {
   });
 
   it("enchaîne Ko, Mo, Go en unités décimales (×1000)", () => {
-    expect(formatSize(1000)).toBe("1.0 Ko");
-    expect(formatSize(1_500)).toBe("1.5 Ko");
-    expect(formatSize(2_500_000)).toBe("2.5 Mo");
-    expect(formatSize(3_500_000_000)).toBe("3.5 Go");
+    expect(formatSize(1000)).toBe("1 Ko");
+    expect(formatSize(1_500)).toBe("1,5 Ko");
+    expect(formatSize(2_500_000)).toBe("2,5 Mo");
+    expect(formatSize(3_500_000_000)).toBe("3,5 Go");
   });
 
   it("gère les valeurs intermédiaires sans arrondi trompeur", () => {
-    expect(formatSize(1_999_950)).toBe("2.0 Mo");
-    expect(formatSize(999_999)).toBe("1000.0 Ko");
+    expect(formatSize(1_999_950)).toBe("2 Mo");
+    expect(formatSize(999_999)).toBe("1 Mo");
+  });
+});
+
+describe("textes des transferts", () => {
+  it("résume un lot par son premier nom", () => {
+    expect(batchTitle(["docs/a.pdf"], "x")).toBe("a.pdf");
+    expect(batchTitle(["a.pdf", "b"], "x")).toBe("a.pdf et 1 autre");
+    expect(batchTitle(["a.pdf", "b", "c"], "x")).toBe("a.pdf et 2 autres");
+    expect(batchTitle(undefined, "123456789")).toBe("Transfert 12345678");
+  });
+
+  it("arrondit le temps restant", () => {
+    expect(formatRemaining(0.4)).toBe("presque fini");
+    expect(formatRemaining(12.2)).toBe("13 s restantes");
+    expect(formatRemaining(90)).toBe("2 min restantes");
   });
 });
 

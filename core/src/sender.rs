@@ -3,6 +3,7 @@ use crate::transfer::{
     CLOSE_CANCEL, CLOSE_OK, DECISION_TIMEOUT, REFUSE,
 };
 use crate::{ToolError, UI};
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,6 +37,61 @@ pub async fn start_sender(
     peer_id: String,
     stop: Arc<AtomicBool>,
 ) -> Result<(), ToolError> {
+    resume_sender(
+        ui,
+        transfer_id,
+        paths,
+        peer_addr,
+        peer_id,
+        stop,
+        HashSet::new(),
+    )
+    .await
+}
+
+/// variante de `start_sender` pour reprendre un lot interrompu : `skip`
+/// contient les chemins source déjà acquittés par le récepteur. Je ne les
+/// renvoie pas, sinon il les rangerait en double (`nom (1).ext`). Le fichier
+/// coupé en route, lui, repart de l'offset de son `.part`.
+pub async fn resume_sender(
+    ui: Arc<dyn UI>,
+    transfer_id: String,
+    paths: Vec<PathBuf>,
+    peer_addr: SocketAddr,
+    peer_id: String,
+    stop: Arc<AtomicBool>,
+    skip: HashSet<String>,
+) -> Result<(), ToolError> {
+    let mut entries = Vec::new();
+    for path in &paths {
+        collect_entries(path, path, &mut entries).await?;
+    }
+
+    // je compare les chemins source et non les chemins relatifs : deux
+    // fichiers choisis dans des dossiers différents peuvent porter le même nom
+    let mut total_bytes: u64 = 0;
+    let mut skipped_bytes: u64 = 0;
+    let mut todo = Vec::new();
+    for entry in entries {
+        let size = if entry.2 {
+            0
+        } else {
+            fs::metadata(&entry.0).await?.len()
+        };
+        if skip.contains(entry.0.to_string_lossy().as_ref()) {
+            skipped_bytes += size;
+        } else {
+            total_bytes += size;
+            todo.push(entry);
+        }
+    }
+    let entries = todo;
+    if entries.is_empty() && !skip.is_empty() {
+        // tout était déjà arrivé : je n'ai rien à demander au récepteur
+        ui.transfert_completed(&transfer_id);
+        return Ok(());
+    }
+
     // je vérifie l'identité du pair au handshake : l'empreinte attendue vient
     // de l'épingle (premier contact = aucune, j'épingle après coup)
     let expected = crate::file_certif::pin_for(&peer_id);
@@ -57,18 +113,6 @@ pub async fn start_sender(
                 Ok(()) => ui.log(&format!("Empreinte du pair {peer_id} epinglee ({fp})")),
                 Err(e) => ui.log(&format!("epingle impossible: {e}")),
             }
-        }
-    }
-
-    let mut entries = Vec::new();
-    for path in &paths {
-        collect_entries(path, path, &mut entries).await?;
-    }
-
-    let mut total_bytes: u64 = 0;
-    for (abs_path, _rel_path, is_dir) in &entries {
-        if !is_dir {
-            total_bytes += fs::metadata(abs_path).await?.len();
         }
     }
 
@@ -157,7 +201,10 @@ pub async fn start_sender(
 
     // une fois la décision acceptée, j'affiche la barre de progression du lot
     ui.show_progress_bar(&transfer_id);
-    let bytes_sent_counter = Arc::new(AtomicU64::new(0));
+    // la progression affichée couvre le lot entier : les fichiers déjà arrivés
+    // comptent, sinon la barre reculerait au moment de la reprise
+    let shown_total = total_bytes + skipped_bytes;
+    let bytes_sent_counter = Arc::new(AtomicU64::new(skipped_bytes));
 
     // on envoie au maximum 2 fichiers en parallele pour ne pas saturer la liaison
     let semaphore = Arc::new(Semaphore::new(2));
@@ -179,18 +226,21 @@ pub async fn start_sender(
 
         tasks.spawn(async move {
             let _guard = permit.acquire().await;
+            let source = abs_path.to_string_lossy().to_string();
             send_entry(
                 connection,
                 abs_path,
                 rel_path,
                 is_dir,
                 stop,
-                ui,
-                transfer_id,
-                total_bytes,
+                ui.clone(),
+                transfer_id.clone(),
+                shown_total,
                 bytes_sent_counter,
             )
-            .await
+            .await?;
+            ui.transfert_file_done(&transfer_id, &source);
+            Ok(())
         });
     }
 

@@ -1,98 +1,57 @@
 <script setup lang="ts">
-// barre latérale de navigation : les pages principales en haut, les
-// paramètres en bas. J'émets `navigate` quand l'utilisateur clique.
+// barre latérale de navigation : l'icône et son nom sont toujours visibles,
+// les paramètres restent en bas. Une pastille compte les transferts en cours,
+// une autre signale un pare-feu qui bloque la réception.
+import { useFirewallStore } from "../stores/firewall";
+import { useTransfersStore } from "../stores/transfers";
+import { useUiStore, type View } from "../stores/ui";
 import Icon from "./Icon.vue";
 
-defineProps<{ active: string }>();
-const emit = defineEmits<{ (e: "navigate", id: string): void }>();
+const ui = useUiStore();
+const transfers = useTransfersStore();
+const firewall = useFirewallStore();
 
-const items = [
+const items: { id: View; label: string; icon: string }[] = [
   { id: "home", label: "Accueil", icon: "home" },
-  { id: "history", label: "Historique", icon: "history" },
   { id: "transfers", label: "Transferts", icon: "swap-horiz" },
-] as const;
-
-const bottomItems = [
+  { id: "history", label: "Historique", icon: "history" },
   { id: "settings", label: "Paramètres", icon: "settings" },
-] as const;
+];
+
+// un simple constat n'a plus d'intérêt sur une autre page ; je garde en
+// revanche un message qui permet encore d'annuler
+function go(view: View) {
+  if (!ui.toast?.undo) ui.dismiss();
+  ui.view = view;
+}
 </script>
 
 <template>
-  <nav
-    class="flex flex-col w-[80px] bg-surface-container border border-outline-variant active-shadow rounded-2xl py-6 flex-shrink-0 z-20 items-center justify-between"
-  >
-    <div class="w-full flex flex-col items-center">
-      <div class="mb-8">
-        <img
-          src="/assets/img/sticker.png"
-          alt="Logo Toolé"
-          class="w-[52px] h-[30px] object-contain"
-        />
-      </div>
-
-      <ul class="flex flex-col w-full space-y-4 items-center">
-        <li v-for="item in items" :key="item.id" class="w-full px-2">
-          <button
-            type="button"
-            :aria-current="active === item.id ? 'page' : undefined"
-            :title="item.label"
-            class="relative flex flex-col items-center justify-center w-full h-14 rounded-xl transition-all group cursor-pointer"
-            :class="
-              active === item.id
-                ? 'text-primary bg-primary/10'
-                : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/50'
-            "
-            @click="emit('navigate', item.id)"
-          >
-            <span
-              v-if="active === item.id"
-              class="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full neon-glow"
-            ></span>
-            <Icon
-              :name="item.icon"
-              :size="24"
-              class="group-hover:scale-110 transition-transform"
-            />
-            <span
-              class="text-[10px] mt-1 opacity-0 group-hover:opacity-100 absolute -bottom-5 transition-opacity whitespace-nowrap bg-surface-container px-2 py-1 rounded text-on-surface z-10"
-            >
-              {{ item.label }}
-            </span>
-          </button>
-        </li>
-      </ul>
-    </div>
-
-    <div class="w-full px-2 flex flex-col items-center">
-      <button
-        v-for="item in bottomItems"
-        :key="item.id"
-        type="button"
-        :aria-current="active === item.id ? 'page' : undefined"
-        :title="item.label"
-        class="relative flex flex-col items-center justify-center w-full h-14 rounded-xl transition-all group cursor-pointer"
-        :class="
-          active === item.id
-            ? 'text-primary bg-primary/10'
-            : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-variant/50'
-        "
-        @click="emit('navigate', item.id)"
+  <nav class="side panel" aria-label="Navigation principale">
+    <img src="/assets/img/sticker.png" alt="Toolé" draggable="false" />
+    <button
+      v-for="item in items"
+      :key="item.id"
+      type="button"
+      :data-nav="item.id"
+      :aria-current="ui.view === item.id ? 'page' : undefined"
+      @click="go(item.id)"
+    >
+      <Icon :name="item.icon" :size="22" />
+      {{ item.label }}
+      <span
+        v-if="item.id === 'transfers' && transfers.activeCount"
+        :key="transfers.activeCount"
+        class="badge pop"
+        :aria-label="`${transfers.activeCount} en cours`"
+        >{{ transfers.activeCount }}</span
       >
-        <span
-          v-if="active === item.id"
-          class="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-primary rounded-r-full neon-glow"
-        ></span>
-        <Icon
-          :name="item.icon"
-          :size="24"
-          class="group-hover:scale-110 transition-transform"
-        />
-        <span
-          class="text-[10px] mt-1 opacity-0 group-hover:opacity-100 absolute -bottom-5 transition-opacity whitespace-nowrap bg-surface-container px-2 py-1 rounded text-on-surface z-10"
-        >
-          {{ item.label }}
-        </span>
-      </button>
-    </div>
+      <span
+        v-if="item.id === 'settings' && firewall.needsAction"
+        class="badge warn"
+        role="img"
+        aria-label="Action requise"
+      ></span>
+    </button>
   </nav>
 </template>

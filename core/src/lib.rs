@@ -58,6 +58,11 @@ pub trait UI: Send + Sync {
         files: Vec<String>,
     );
 
+    // quand un fichier d'un envoi est arrive en entier (acquitte par le
+    // recepteur) : l'interface le memorise pour ne pas le renvoyer lors d'une
+    // reprise. Vide par defaut, seul l'emetteur s'en sert.
+    fn transfert_file_done(&self, _transfer_id: &str, _path: &str) {}
+
     // quand un transfert est refuse par le destinataire
     fn transfert_refused(&self, transfer_id: &str);
 

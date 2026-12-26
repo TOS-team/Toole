@@ -1,32 +1,45 @@
 <script setup lang="ts">
-// page d'accueil : j'affiche le nom de la machine et la zone de dépôt des
-// fichiers à envoyer
+// page d'accueil : le nom de la machine et les fichiers à envoyer
+import { useFilesStore } from "../stores/files";
+import { useUiStore } from "../stores/ui";
 import FileDropZone from "./FileDropZone.vue";
+import Icon from "./Icon.vue";
 
 defineProps<{ hostname: string }>();
+
+const filesStore = useFilesStore();
+const ui = useUiStore();
+
+function clear() {
+  const before = filesStore.files;
+  filesStore.clearFiles();
+  ui.say("Liste vidée", () => filesStore.restore(before));
+}
 </script>
 
 <template>
-  <div class="flex-1 min-h-0 flex flex-col p-4 md:p-6 xl:p-8">
-    <header class="mb-6 md:mb-8 flex items-center justify-between pt-4 flex-shrink-0">
-      <div class="min-w-0">
-        <h1
-          class="text-headline-lg font-headline-lg text-on-background tracking-tight truncate"
-        >
-          Bienvenue
-        </h1>
-        <p
-          class="text-label-md font-label-md text-on-surface-variant mt-1 flex items-center min-w-0"
-        >
-          <span class="w-2 h-2 rounded-full bg-tertiary-fixed-dim mr-2 animate-pulse shrink-0"></span>
-<span class="truncate">
-              Connecté en tant que
-              <span class="text-primary font-semibold">{{ hostname || "inconnu" }}</span>
-            </span>
+  <section class="pg">
+    <header>
+      <div>
+        <h1>Envoyer des fichiers</h1>
+        <p class="sub">
+          <span class="dot"></span>
+          <span class="cut">
+            Connecté en tant que <b data-device-id>{{ hostname || "inconnu" }}</b>
+          </span>
         </p>
       </div>
+      <button
+        v-if="filesStore.files.length"
+        type="button"
+        class="quiet"
+        aria-label="Vider la liste"
+        @click="clear"
+      >
+        <Icon name="delete" :size="16" />
+        <span class="hide-s">Vider</span>
+      </button>
     </header>
-
-    <FileDropZone class="flex-1 min-h-0" />
-  </div>
+    <FileDropZone />
+  </section>
 </template>

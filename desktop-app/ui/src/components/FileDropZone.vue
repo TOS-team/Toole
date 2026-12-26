@@ -8,17 +8,22 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "../tauri";
 import { useFilesStore } from "../stores/files";
 import type { FileEntry } from "../types";
-import { formatSize, fileVisual } from "../utils";
+import { basename, formatSize, fileVisual } from "../utils";
+import { useUiStore } from "../stores/ui";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import Icon from "./Icon.vue";
+import Rows from "./Rows.vue";
 
 const filesStore = useFilesStore();
 const isDragOver = ref(false);
 
-// je tire le nom de fichier d'un chemin, peu importe le séparateur (Windows
-// utilise « \ » : split sur "/" seul rendrait le chemin complet en nom)
-function basename(p: string): string {
-  return p.split(/[\\/]/).pop() || p;
+const ui = useUiStore();
+
+// je retire un fichier et je laisse quelques secondes pour revenir en arrière
+function removeFile(f: FileEntry) {
+  const before = filesStore.files;
+  filesStore.removeFile(f.path);
+  ui.say(`${f.name} retiré`, () => filesStore.restore(before));
 }
 
 // je propose la boîte de dialogue système pour choisir un ou plusieurs fichiers
@@ -164,120 +169,58 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="flex flex-col glass-panel rounded-2xl border border-dashed border-outline-variant hover:border-primary/50 transition-all duration-300 cursor-pointer group relative overflow-hidden bg-surface/30"
-    :class="[
-      'p-5 md:p-8',
-      { '!border-primary !bg-primary/10': isDragOver },
-    ]"
-    @click="pickFiles"
+    class="content"
     @dragenter="onDragEnter"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
   >
-    <div
-      class="absolute inset-0 bg-gradient-to-b from-primary/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"
-    ></div>
+    <div v-if="isDragOver" class="dropmsg">Relâchez pour ajouter les fichiers</div>
 
-    <div
-      v-if="filesStore.files.length"
-      class="relative z-10 flex items-center justify-between mb-3"
-    >
-      <span class="text-label-md font-label-md text-on-surface-variant">
-        {{ filesStore.files.length }} {{ filesStore.files.length > 1 ? "fichiers" : "fichier" }}
-      </span>
-      <div class="flex items-center gap-3">
-        <button
-          type="button"
-          aria-label="Ajouter un dossier"
-          title="Choisir un dossier"
-          class="inline-flex items-center gap-1.5 text-on-surface-variant hover:text-primary transition-colors text-label-md font-label-md cursor-pointer"
-          @click.stop="pickFolder"
-        >
-          <Icon name="folder" :size="18" />
-          Dossier
+    <template v-else-if="filesStore.files.length">
+      <Rows tag="ul" class="stack">
+        <li v-for="f in filesStore.files" :key="f.path" class="row">
+          <span class="thumb">
+            <img
+              v-if="!f.isDir && fileVisual(f.name).thumb"
+              :src="convertFileSrc(f.path)"
+              alt=""
+              loading="lazy"
+              draggable="false"
+            />
+            <Icon v-else :name="f.isDir ? 'folder' : fileVisual(f.name).icon" :size="18" />
+          </span>
+          <p class="grow cut" :title="f.path">{{ f.name }}</p>
+          <span v-if="f.isDir" class="muted small">Dossier</span>
+          <span v-else-if="f.size != null" class="muted small num">{{ formatSize(f.size) }}</span>
+          <button type="button" class="ib" :aria-label="`Retirer ${f.name}`" @click="removeFile(f)">
+            <Icon name="close" :size="16" />
+          </button>
+        </li>
+      </Rows>
+      <div class="more">
+        <span class="hide-s">Déposez d'autres fichiers ou</span>
+        <button type="button" class="quiet" @click="pickFiles">
+          <Icon name="add" :size="16" />Fichiers
         </button>
-        <button
-          type="button"
-          aria-label="Vider la liste"
-          title="Retirer tous les fichiers"
-          class="inline-flex items-center gap-1.5 text-on-surface-variant hover:text-error transition-colors text-label-md font-label-md cursor-pointer"
-          @click.stop="filesStore.clearFiles()"
-        >
-          <Icon name="delete" :size="18" />
-          Vider
+        <button type="button" class="quiet" @click="pickFolder">
+          <Icon name="folder" :size="16" />Dossier
         </button>
+      </div>
+    </template>
+
+    <div v-else class="drop appear">
+      <div class="tile">
+        <Icon name="upload-file" :size="32" />
+        <span class="plus"><Icon name="add" :size="16" /></span>
+      </div>
+      <h2>Déposez vos fichiers ici</h2>
+      <p class="muted">ou choisissez-les sur cet ordinateur</p>
+      <div class="acts">
+        <button type="button" class="btn" @click="pickFiles">Fichiers</button>
+        <button type="button" class="btn" @click="pickFolder">Dossier</button>
       </div>
     </div>
 
-    <ul
-      v-if="filesStore.files.length"
-      class="relative z-10 w-full flex-1 min-h-0 flex flex-col gap-2 overflow-y-auto pr-1 mb-5"
-    >
-      <li
-        v-for="f in filesStore.files"
-        :key="f.path"
-        class="flex items-center gap-2.5 px-3 py-2 text-[13px] bg-surface-container-high border border-outline rounded-lg"
-      >
-        <span v-if="f.isDir" class="shrink-0 w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center">
-          <Icon name="folder" :size="20" class="text-primary" />
-        </span>
-        <span v-else-if="fileVisual(f.name).thumb" class="shrink-0 w-8 h-8 rounded-lg overflow-hidden bg-surface border border-outline flex items-center justify-center">
-          <img
-            :src="convertFileSrc(f.path)"
-            :alt="f.name"
-            class="w-full h-full object-cover"
-            loading="lazy"
-            draggable="false"
-          />
-        </span>
-        <span v-else class="shrink-0 w-8 h-8 rounded-lg bg-surface/60 flex items-center justify-center">
-          <Icon :name="fileVisual(f.name).icon" :size="20" class="text-on-surface-variant" />
-        </span>
-        <span class="flex-1 truncate text-on-surface">{{ f.name }}</span>
-        <span v-if="!f.isDir && f.size != null" class="text-[11px] text-on-surface-variant shrink-0">
-          {{ formatSize(f.size) }}
-        </span>
-        <button
-          type="button"
-          aria-label="Retirer"
-          title="Retirer ce fichier"
-          class="text-on-surface-variant hover:text-error transition-colors cursor-pointer"
-          @click.stop="filesStore.removeFile(f.path)"
-        >
-          <Icon name="close" :size="16" />
-        </button>
-      </li>
-    </ul>
-
-    <div
-      v-else
-      class="relative z-10 flex-1 flex flex-col items-center justify-center text-center"
-    >
-      <div
-        class="h-20 w-20 rounded-2xl bg-surface-container-high border border-outline flex items-center justify-center mb-6 group-hover:scale-105 group-hover:border-primary/30 group-hover:shadow-[0_0_15px_color:color-mix(in_srgb,var(--color-primary)_20%,transparent)] transition-all duration-300 relative"
-      >
-        <Icon name="upload-file" :size="32" class="text-on-surface group-hover:text-primary transition-colors" />
-        <div
-          class="absolute -bottom-2 -right-2 h-7 w-7 bg-primary rounded-full flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform"
-        >
-          <Icon name="add" :size="16" class="text-on-primary" />
-        </div>
-      </div>
-      <h2 class="text-headline-md font-headline-md text-on-background mb-3">
-        Déposer des fichiers ici
-      </h2>
-      <p class="text-body-md font-body-md text-on-surface-variant max-w-sm">
-        ou parcourir pour sélectionner.
-        <span class="text-label-sm text-primary/80 mt-2 block">Chiffrement de bout en bout activé</span>
-      </p>
-      <button
-        type="button"
-        class="mt-5 inline-flex items-center gap-2 text-label-md font-label-md text-primary hover:text-primary/80 transition-colors cursor-pointer"
-        @click.stop="pickFolder"
-      >
-        <Icon name="folder" :size="16" />
-        Choisir un dossier
-      </button>
-    </div>
+    <p class="secure"><Icon name="lock" :size="14" />Chiffrement de bout en bout</p>
   </div>
 </template>

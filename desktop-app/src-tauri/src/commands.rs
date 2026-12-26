@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use crate::notify::{self, Batch, Direction, NotifyState};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, State, WebviewWindow};
-use toole_core::sender::start_sender;
+use tauri::{Emitter, Manager, State, WebviewWindow};
+use toole_core::sender::resume_sender;
 use toole_core::{Peer, ToolError, UI};
 
 // ───────────────────────────────────────────────
@@ -14,6 +15,16 @@ use toole_core::{Peer, ToolError, UI};
 pub struct AppUI {
     pub peers: Arc<Mutex<Vec<Peer>>>,
     pub window: WebviewWindow,
+}
+
+impl AppUI {
+    /// j'annonce la fin d'un transfert connu ; une connexion qui échoue avant
+    /// toute demande n'a rien à montrer à l'utilisateur
+    fn notify_end(&self, transfer_id: &str, text: fn(&Batch) -> (String, String)) {
+        if let Some(batch) = self.window.state::<NotifyState>().forget(transfer_id) {
+            notify::show(&self.window, text(&batch), false);
+        }
+    }
 }
 
 impl UI for AppUI {
@@ -87,21 +98,37 @@ impl UI for AppUI {
             "transfer_id": transfer_id,
             "sender": sender,
             "total_bytes": total_bytes,
-            "files": files
+            "files": files.clone()
         });
         let _ = self.window.emit("tool://transfer/incoming", payload);
+        self.window
+            .state::<NotifyState>()
+            .remember(transfer_id, Batch::new(Direction::Received, &files));
+        notify::show(
+            &self.window,
+            notify::incoming_text(sender, files.len(), total_bytes),
+            true,
+        );
+    }
+
+    fn transfert_file_done(&self, transfer_id: &str, path: &str) {
+        let payload = serde_json::json!({ "transfer_id": transfer_id, "path": path });
+        let _ = self.window.emit("tool://transfer/file_done", payload);
     }
 
     fn transfert_refused(&self, transfer_id: &str) {
+        self.window.state::<NotifyState>().forget(transfer_id);
         let _ = self.window.emit("tool://transfer/refused", transfer_id);
     }
 
     fn transfert_cancel(&self, transfer_id: &str) {
+        self.window.state::<NotifyState>().forget(transfer_id);
         let _ = self.window.emit("tool://transfer/cancel", transfer_id);
     }
 
     fn transfert_completed(&self, transfer_id: &str) {
         let _ = self.window.emit("tool://transfer/done", transfer_id);
+        self.notify_end(transfer_id, notify::done_text);
     }
 
     fn transfert_received(&self, transfer_id: &str, peer: &str, bytes: u64, files: Vec<String>) {
@@ -112,6 +139,7 @@ impl UI for AppUI {
             "files": files
         });
         let _ = self.window.emit("tool://transfer/received", payload);
+        self.notify_end(transfer_id, notify::done_text);
     }
 
     fn transfert_error(&self, transfer_id: &str, error: &ToolError) {
@@ -120,6 +148,7 @@ impl UI for AppUI {
             "error": error.to_string()
         });
         let _ = self.window.emit("tool://transfer/error", payload);
+        self.notify_end(transfer_id, notify::failed_text);
     }
 }
 
@@ -362,7 +391,10 @@ pub async fn send_files(
     paths: Vec<String>,
     peer_addr: String,
     peer_id: String,
+    // fichiers déjà arrivés lors d'une tentative précédente (reprise)
+    skip: Option<Vec<String>>,
     state: State<'_, TransferState>,
+    notify: State<'_, NotifyState>,
     window: WebviewWindow,
 ) -> Result<String, String> {
     let transfer_id = uuid::Uuid::new_v4().to_string();
@@ -372,6 +404,13 @@ pub async fn send_files(
     let addr: SocketAddr = peer_addr
         .parse()
         .map_err(|e| format!("Adresse invalide: {e}"))?;
+
+    let skip: HashSet<String> = skip.unwrap_or_default().into_iter().collect();
+    let names: Vec<String> = path_bufs
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    notify.remember(&transfer_id, Batch::new(Direction::Sent, &names));
 
     let peers = Arc::new(Mutex::new(Vec::new()));
     let ui: Arc<dyn UI> = Arc::new(AppUI { peers, window });
@@ -385,8 +424,16 @@ pub async fn send_files(
 
     let handle = tokio::spawn(async move {
         let tid = transfer_id_clone.clone();
-        if let Err(e) =
-            start_sender(ui, transfer_id_clone, path_bufs, addr, peer_id, stop_clone).await
+        if let Err(e) = resume_sender(
+            ui,
+            transfer_id_clone,
+            path_bufs,
+            addr,
+            peer_id,
+            stop_clone,
+            skip,
+        )
+        .await
         {
             eprintln!("Sender error: {e}");
             // les chemins qui notifient déjà l'interface retournent Ok(()) :
@@ -414,8 +461,11 @@ pub async fn send_files(
 pub async fn cancel_transfer(
     transfer_id: String,
     state: State<'_, TransferState>,
+    notify: State<'_, NotifyState>,
     window: WebviewWindow,
 ) -> Result<(), String> {
+    // l'utilisateur annule lui-même : je n'ai rien à lui annoncer
+    notify.forget(&transfer_id);
     let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((stop, handle)) = active.remove(&transfer_id) {
         stop.store(true, Ordering::Relaxed);
@@ -444,6 +494,12 @@ pub async fn respond_transfer(
     } else {
         Err(format!("transfert {transfer_id} inconnu ou deja traite"))
     }
+}
+
+// j'active ou je coupe les notifications système (interrupteur des paramètres)
+#[tauri::command]
+pub fn set_notifications(enabled: bool, state: State<'_, NotifyState>) {
+    state.set_enabled(enabled);
 }
 
 // ───────────────────────────────────────────────
