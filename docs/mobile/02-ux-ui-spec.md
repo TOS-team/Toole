@@ -1,228 +1,113 @@
 # Toolé Android — UX/UI Specification
 
-## 1. Direction visuelle
+## 1. Référence
 
-L'interface Android reprend l'identité visuelle de Toolé Desktop.
+La maquette `docs/maquettes-toole.html` est la référence visuelle de la V1. En cas de désaccord entre ce document et la maquette, on corrige le document, sauf pour les écarts listés à la section 12. Toute modification importante de la structure des écrans est validée avant implémentation.
 
-La direction retenue est :
+L'interface est minimaliste et épurée, avec une lueur de fond discrète. La priorité va au contenu et aux actions principales. Elle ne multiplie pas les textes explicatifs et ne répète pas inutilement le nom de l'application.
 
-- sombre ;
-- minimaliste ;
-- moderne ;
-- technologique ;
-- épurée ;
-- avec des effets lumineux discrets.
+## 2. Thèmes et couleurs
 
-La priorité est donnée au contenu et aux actions principales.
+Trois choix : Système, Sombre, Clair.
 
-L'interface ne doit pas multiplier les textes explicatifs ni répéter inutilement le nom de l'application.
+| Élément | Sombre | Clair |
+| --- | --- | --- |
+| Fond | #0A0A0A | #F8F8FA |
+| Conteneur | #141414 | #F1F2F4 |
+| Surface élevée | #1A1A1A | #F4F5F7 |
+| Texte principal | #FFFFFF | #1B1B1F |
+| Texte secondaire | #A3A3A3 | #52565C |
+| Bordures | #333333 | #C3C7CD |
+| Erreur | #FF9080 | #BA1A1A |
+| Succès | #4AE176 | #1C7A3E |
 
-## 2. Palette de couleurs
-
-| Élément | Couleur |
-| --- | --- |
-| Background principal | #0A0A0A |
-| Surface secondaire | #111111 |
-| Surface tertiaire | #141414 |
-| Surface élevée | #1A1A1A |
-| Surface active | #1F1F1F |
-| Couleur principale | #FF0033 |
-| Texte principal | #FFFFFF |
-| Texte secondaire | #A3A3A3 |
-| Bordures | #333333 |
-| Bordures secondaires | #262626 |
-
-La couleur principale peut être personnalisée pour les effets lumineux.
-
-Les couleurs personnalisables ne doivent pas modifier la signification des statuts fonctionnels.
+La couleur principale par défaut est le rouge (#FF0033). L'utilisateur choisit parmi huit couleurs. La couleur choisie s'applique aux boutons, aux éléments actifs et à la lueur, sans changer le sens des couleurs de statut.
 
 ## 3. Typographie
 
-La version Desktop utilise Geist.
+Geist, comme le desktop, en graisses 400, 500 et 600. La police est embarquée dans l'application.
 
-La maquette Android utilise Inter comme solution de remplacement visuelle.
+## 4. Navigation
 
-Avant l'implémentation, vérifier la disponibilité et les conditions d'utilisation des fichiers de police du projet Desktop.
+Trois onglets en bas : Accueil, Transferts, Historique. Les onglets affichent uniquement leurs icônes, avec un libellé d'accessibilité. L'onglet actif est identifiable par sa couleur et un indicateur visuel. L'onglet Transferts porte le nombre de transferts en cours.
 
-La hiérarchie typographique doit être simple :
+Les Paramètres s'ouvrent par l'icône en haut à droite de chaque écran principal, avec une flèche de retour.
 
-- titres de page ;
-- titres de sections ;
-- noms de fichiers ;
-- informations secondaires ;
-- messages d'erreur.
-
-Éviter les textes décoratifs et les sous-titres inutiles.
-
-## 4. Navigation principale
-
-La navigation comprend quatre destinations :
-
-| Destination | Icône |
-| --- | --- |
-| Accueil | Maison |
-| Transferts | Transfert |
-| Historique | Horloge |
-| Paramètres | Réglages |
-
-Les onglets affichent uniquement leurs icônes.
-
-L'onglet actif doit être identifiable grâce à :
-
-- sa couleur ;
-- son fond ;
-- un indicateur visuel ;
-- éventuellement un effet lumineux léger.
-
-L'écran Transferts affiche un compteur lorsque des transferts sont actifs.
-
-Les zones tactiles doivent mesurer au minimum 48 dp.
+Les zones tactiles mesurent au minimum 48 dp.
 
 ## 5. Écran Accueil
 
-L'accueil est l'écran principal d'envoi.
+Titre : « Envoyer des fichiers ».
 
-Il contient :
+### Fichiers
 
-### Sélection des fichiers
+- liste des éléments choisis avec nom, type et taille ;
+- nombre d'éléments et taille totale ;
+- retrait d'un élément, et « Vider » ;
+- message « Aucun fichier choisi » quand la liste est vide.
 
-Une zone centrale permet de :
+Un bouton rond « + » ouvre une feuille « Que voulez-vous envoyer ? » avec deux choix : « Des fichiers » ou « Un dossier ».
 
-- sélectionner des fichiers ;
-- sélectionner un dossier.
+### Appareils
 
-Les deux actions doivent être clairement identifiables.
+Chaque appareil affiche son nom, son adresse IP et une case de sélection. Plusieurs appareils peuvent être choisis.
 
-L'utilisateur doit comprendre immédiatement comment ajouter du contenu à envoyer.
+« Actualiser » relance la recherche. Sans appareil, l'écran invite à ouvrir Toolé sur un autre appareil du même réseau Wi-Fi.
 
-### Liste des appareils
-
-La liste affiche les appareils disponibles.
-
-Chaque appareil présente :
-
-- son nom ;
-- son adresse IP ;
-- son état de disponibilité ;
-- un indicateur de sélection.
-
-L'utilisateur peut sélectionner plusieurs destinataires.
-
-### Ajout manuel
-
-Une action permet d'ajouter un appareil à partir d'une adresse IPv4.
-
-La validation doit vérifier le format de l'adresse.
+« Ajouter par IP » ouvre une fenêtre qui vérifie le format de l'adresse IPv4.
 
 ### Envoi
 
-Le bouton d'envoi est activé uniquement lorsque :
+Un bouton rond d'envoi, gris quand il est inactif, prend la couleur principale quand il est actif et affiche le nombre d'appareils choisis. Il reste désactivé tant qu'il manque un fichier **ou** un appareil, ou que le réseau ne le permet pas.
 
-- au moins un fichier est sélectionné ;
-- au moins un destinataire est sélectionné ;
-- les conditions réseau sont satisfaites.
-
-Aucune carte de statut Wi-Fi ou de réseau local ne doit encombrer l'accueil.
-
-Les erreurs réseau doivent être présentées uniquement lorsqu'elles sont pertinentes.
+Aucune carte d'état du Wi-Fi n'encombre l'accueil : les erreurs réseau ne s'affichent que lorsqu'elles sont utiles.
 
 ## 6. Écran Transferts
 
-L'écran présente les transferts en cours.
+Chaque carte affiche : le nom, le sens (« Vers » ou « Depuis ») et l'appareil, le pourcentage, la barre de progression, la taille transférée sur la taille totale, puis la vitesse et le temps restant, « En attente d'acceptation », « Terminé » ou « Connexion perdue ».
 
-Chaque élément affiche :
-
-- le nom du fichier ;
-- la taille ;
-- l'appareil distant ;
-- le pourcentage ;
-- la vitesse ;
-- une barre de progression ;
-- le statut.
-
-Une action permet d'annuler le transfert.
-
-Les transferts doivent être regroupés de manière lisible.
+Actions : annuler pendant le transfert, « Reprendre » après une coupure, et afficher le détail par fichier quand il y en a plusieurs.
 
 ## 7. Écran Historique
 
-L'écran présente les transferts terminés.
+Les entrées sont groupées par jour. Chacune affiche le nom, l'appareil, la taille et l'état.
 
-Les états possibles sont :
+États : Terminé, Échec, Annulé, Refusé. Une coupure réseau est un Échec, avec reprise possible.
 
-- Terminé ;
-- Échoué ;
-- Annulé ;
-- Interrompu.
-
-Chaque élément affiche les informations utiles sans surcharger l'écran.
-
-Une action permet de supprimer une entrée.
-
-Une action secondaire permet de vider l'historique.
+On peut supprimer une entrée (avec « Annuler » dans le message qui suit) ou tout effacer après confirmation. Les fichiers reçus restent sur le téléphone.
 
 ## 8. Écran Paramètres
 
-Les paramètres sont regroupés en sections :
+- **Apparence :** thème, couleur, lueur du fond.
+- **Appareil :** nom (lecture seule), « Rester visible ».
+- **Application :** « À propos de Toolé » et version.
 
-### Apparence
+## 9. Demande entrante
 
-- thème ;
-- couleur de l'effet lumineux ;
-- intensité.
+Une fenêtre prioritaire affiche :
 
-### Appareil
+- le nom de l'expéditeur, et son adresse IP s'il figure parmi les appareils détectés ;
+- la liste des éléments, leur nombre et la taille totale ;
+- le temps restant avant expiration (30 secondes) ;
+- les boutons « Refuser » et « Accepter ».
 
-- nom de l'appareil ;
-- visibilité.
-
-### Application
-
-- version ;
-- informations ;
-- présentation de Toolé.
-
-## 9. Fenêtre de demande entrante
-
-Lorsqu'un autre appareil souhaite envoyer un fichier, une fenêtre apparaît au centre de l'écran.
-
-Elle doit être visuellement prioritaire.
-
-Elle affiche :
-
-- le nom de l'expéditeur ;
-- son adresse IP ;
-- le nombre de fichiers ;
-- la taille totale ;
-- les boutons Accepter et Refuser ;
-- le temps restant avant expiration.
-
-Le nom affiché de l'expéditeur n'est pas une identité vérifiée.
+Le nom de l'expéditeur n'est pas une identité vérifiée.
 
 ## 10. États visuels
 
-Chaque écran doit prévoir :
-
-- état normal ;
-- état vide ;
-- état de chargement ;
-- état d'erreur ;
-- état désactivé ;
-- état actif ;
-- état de succès.
+Chaque écran prévoit les états normal, vide, chargement, erreur et désactivé.
 
 ## 11. Accessibilité
 
 - Zones tactiles de 48 dp minimum.
-- Contrastes suffisants.
-- Textes lisibles.
-- Icônes compréhensibles.
-- Retours visuels sur les actions.
-- Messages d'erreur explicites.
+- Contrastes suffisants dans les deux thèmes.
+- Libellés d'accessibilité sur les boutons sans texte.
+- Respect du réglage de réduction des animations.
 - Compatibilité avec les tailles d'écran Android courantes.
 
-## 12. Référence
+## 12. Écarts à corriger dans la maquette
 
-Les maquettes Figma sont la référence visuelle de la V1.
-
-Toute modification importante de la structure des écrans doit être validée avant implémentation.
+- Le bouton d'envoi devient actif sans fichier : il doit rester désactivé.
+- « Renvoyer » devient « Reprendre », et l'action est ajoutée dans l'historique.
+- Ajouter le retrait d'un appareil saisi par IP.
+- « Rester visible » est désactivé par défaut : il consomme de la batterie et affiche une notification permanente.
