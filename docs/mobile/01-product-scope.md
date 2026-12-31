@@ -58,7 +58,7 @@ La sélection doit utiliser les sélecteurs natifs Android.
 
 La hiérarchie des dossiers doit être conservée pendant le transfert.
 
-Les dossiers vides ne sont pas recréés.
+Les dossiers vides sont envoyés. Un destinataire desktop les recrée ; Android ne les recrée pas à la réception, car MediaStore publie des fichiers. Aucun fichier n'est perdu.
 
 ### 3.3 Envoi
 
@@ -93,7 +93,7 @@ L'écran des transferts doit afficher :
 - le statut ;
 - les actions disponibles.
 
-Trois transferts simultanés maximum sont autorisés.
+Trois envois simultanés maximum : les suivants attendent dans une file gérée par l'application mobile. Une réception acceptée n'attend jamais.
 
 L'utilisateur peut annuler un transfert.
 
@@ -103,11 +103,9 @@ L'annulation doit être prise en compte par les deux appareils.
 
 La V1 ne prévoit pas de reprise automatique.
 
-L'utilisateur peut renvoyer manuellement le même fichier après une interruption.
+Après une coupure, l'utilisateur touche « Reprendre ». Les fichiers déjà arrivés ne sont pas renvoyés. Le fichier coupé continue à l'octet où il s'est arrêté, si sa taille et sa date de modification n'ont pas changé ; sinon il repart de zéro.
 
-La reprise n'est autorisée que si le fichier source est identique à celui de la transmission interrompue.
-
-Le mécanisme exact de validation de cette identité doit être défini dans le protocole partagé.
+Après une annulation explicite, le fichier partiel est supprimé.
 
 ### 3.7 Historique
 
@@ -128,17 +126,15 @@ L'utilisateur peut supprimer une entrée ou vider l'historique.
 
 Les paramètres comprennent :
 
-- le nom de l'appareil ;
-- le thème clair ;
-- le thème sombre ;
-- le thème système ;
-- la couleur de l'effet lumineux ;
-- l'intensité de cet effet ;
-- l'option « Rester visible » ;
+- le nom de l'appareil, en lecture seule ;
+- le thème système, sombre ou clair ;
+- la couleur principale, appliquée aux boutons, aux éléments actifs et à la lueur du fond ;
+- l'intensité de la lueur du fond ;
+- l'option « Rester visible », désactivée par défaut ;
 - les informations de version ;
 - les informations sur l'application.
 
-Les couleurs disponibles pour l'effet lumineux sont :
+Les couleurs disponibles sont :
 
 - rouge ;
 - orange ;
@@ -159,6 +155,7 @@ Les fonctionnalités suivantes sont exclues :
 - transfert via Internet ;
 - serveur central obligatoire ;
 - reprise automatique ;
+- version iOS ;
 - partage public de fichiers ;
 - synchronisation automatique de dossiers ;
 - gestion avancée des utilisateurs ;
@@ -181,7 +178,7 @@ L'application doit supporter :
 - plusieurs fichiers ;
 - les fichiers de plus de 4 Go ;
 - les dossiers contenant jusqu'à 25 000 fichiers ;
-- jusqu'à trois transferts simultanés.
+- jusqu'à trois envois simultanés.
 
 ### Fiabilité
 
@@ -191,6 +188,6 @@ Un fichier incomplet ne doit pas être publié comme fichier final.
 
 ### Compatibilité
 
-Android doit rester compatible avec les appareils Desktop existants.
+Android doit rester compatible avec un desktop construit avec la même version du moteur. La version publiée v2.1.3 n'est pas compatible.
 
 Toute évolution du protocole partagé doit être documentée et testée.
