@@ -19,7 +19,7 @@ Permissions déclarées selon les fonctionnalités réellement utilisées :
 
 POST_NOTIFICATIONS est demandé à l'exécution sur Android 13 et versions ultérieures.
 
-ACCESS_LOCAL_NETWORK doit être évalué selon la version Android ciblée et les exigences de la plateforme, notamment Android 17.
+ACCESS_LOCAL_NETWORK est obligatoire si l'application cible Android 17 (SDK 37) ou plus. Elle est demandée à l'exécution et couvre aussi l'UDP et les connexions entrantes. Elle ne doit pas être déclarée pour une cible plus ancienne.
 
 Ne pas demander de permissions sans justification.
 
@@ -44,34 +44,36 @@ Respecter les droits d'accès accordés par Android.
 
 ## 4. Accès aux données
 
-Les URI content:// peuvent représenter :
+Le moteur Rust n'accepte que des chemins de fichiers, alors qu'Android fournit des adresses `content://`.
 
-- des fichiers locaux ;
-- des documents fournis par un gestionnaire ;
-- des contenus d'un fournisseur externe.
+Solution V1 : copier chaque fichier dans le dossier privé avant l'envoi.
 
-Le cœur Rust ne doit pas supposer qu'il peut ouvrir directement ces URI.
+- Vérifier l'espace libre avant : envoyer 4 Go demande 4 Go libres, et l'envoi démarre plus tard.
+- La copie garde le même chemin et **la même date de modification que la source**, sans quoi la reprise repart de zéro.
+- La copie n'est supprimée qu'une fois l'envoi terminé ou abandonné.
+- Demander à Android de conserver l'accès aux fichiers choisis (reprise après redémarrage). Sans date de modification fiable, le fichier coupé repart de zéro.
 
-Une couche native doit fournir les flux de lecture nécessaires au cœur de transfert.
+Un lien vers le fichier ouvert par Android éviterait la copie, mais Android peut refuser la réouverture et chaque fichier devrait rester ouvert. Cette option est écartée en V1.
 
-La stratégie de copie temporaire doit être justifiée par les contraintes réelles d'accès et de durée de vie des URI.
+### Dossier privé et nom de l'appareil
+
+Le moteur déduit du système où ranger sa clé, son certificat, `pins.json` et l'identifiant de l'appareil. Avant de charger la bibliothèque Rust, définir `HOME` et `XDG_DATA_HOME` vers le dossier privé (`Os.setenv` en Kotlin). Au premier lancement, écrire le fichier `device_id` avec le nom du téléphone (par exemple `Pixel-8-T4N9B`).
 
 ## 5. Réception des fichiers
 
-Les fichiers reçus sont d'abord écrits dans une zone temporaire privée.
+Le moteur reçoit dans un dossier privé. Un fichier en cours porte l'extension `.part` et ne prend son nom final qu'une fois complet.
 
-Une fois le transfert validé :
+Le moteur range les fichiers dans leurs sous-dossiers mais n'annonce que leur nom. L'application parcourt donc le dossier privé :
 
-- vérifier l'intégrité ;
-- vérifier la taille ;
-- finaliser le fichier ;
-- publier le fichier dans Download/Toolé via MediaStore.
+- à la fin de chaque transfert, même après un échec ou une annulation, et au démarrage ;
+- elle publie chaque fichier complet dans `Download/Toolé` avec son sous-dossier, via MediaStore (`RELATIVE_PATH`, `IS_PENDING`) ;
+- elle le retire ensuite du dossier privé.
 
-Ne jamais publier un fichier incomplet.
+Les fichiers `.part` et `.part.meta` restent en place pour la reprise. Pendant sa publication, un fichier occupe deux fois sa taille.
 
-Ne jamais écraser un fichier existant.
+L'intégrité est assurée par QUIC/TLS 1.3 (voir `docs/crypto.md`). Il n'y a pas de somme de contrôle applicative.
 
-Utiliser un nom alternatif lorsque le nom existe déjà.
+Ne jamais publier un fichier incomplet ni écraser un fichier existant.
 
 ## 6. Réseau local
 
