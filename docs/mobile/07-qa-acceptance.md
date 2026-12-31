@@ -24,7 +24,9 @@ Les tests doivent couvrir :
 | DISC-05 | IPv4 invalide | Erreur compréhensible |
 | DISC-06 | Réseau Wi-Fi absent | Envoi désactivé |
 | DISC-07 | Changement de réseau | Découverte redémarrée |
-| DISC-08 | Broadcast bloqué | Possibilité de scan ou ajout manuel |
+| DISC-08 | Broadcast bloqué | Ajout par IP possible |
+| DISC-09 | Arrêt de la recherche sur erreur | Relance automatique, sans action de l'utilisateur |
+| DISC-10 | Relance après disparition d'un appareil | L'appareil disparu ne reste pas affiché |
 
 ## 3. Tests de sélection
 
@@ -36,7 +38,7 @@ Les tests doivent couvrir :
 | FILE-04 | Suppression d'un fichier | Élément retiré |
 | FILE-05 | Vider la sélection | Liste vide |
 | FILE-06 | URI inaccessible | Erreur explicite |
-| FILE-07 | Dossier vide | Aucun dossier vide recréé |
+| FILE-07 | Dossier vide | Envoyé ; recréé sur desktop, pas sur Android ; aucun fichier perdu |
 
 ## 4. Tests de transfert
 
@@ -47,12 +49,15 @@ Les tests doivent couvrir :
 | TRANS-03 | Desktop vers Android | Transfert réussi |
 | TRANS-04 | Plusieurs destinataires | Transmission indépendante |
 | TRANS-05 | Demande acceptée | Transfert démarré |
-| TRANS-06 | Demande refusée | Transfert arrêté |
+| TRANS-06 | Demande refusée | « Refusé » affiché chez l'expéditeur (demande la correction du moteur, voir 08) |
 | TRANS-07 | Demande expirée | Refus après 30 secondes |
 | TRANS-08 | Annulation expéditeur | Annulation propagée |
 | TRANS-09 | Annulation destinataire | Annulation propagée |
-| TRANS-10 | Trois transferts simultanés | Trois transferts maximum |
-| TRANS-11 | Quatrième transfert | Attente d'une place disponible |
+| TRANS-10 | Trois envois simultanés | Trois envois maximum |
+| TRANS-11 | Quatrième envoi | Attente d'une place disponible |
+| TRANS-12 | Réception pendant trois envois | La réception acceptée n'attend pas |
+| TRANS-13 | Desktop et Android avec la même version du moteur | Transfert réussi dans les deux sens |
+| TRANS-14 | Desktop publié v2.1.3 | Incompatibilité connue : mise à jour du desktop nécessaire |
 
 ## 5. Tests de fichiers volumineux
 
@@ -78,13 +83,13 @@ Vérifier :
 | STORE-03 | Espace insuffisant | Erreur explicite |
 | STORE-04 | Erreur d'écriture | Aucun fichier final incomplet |
 | STORE-05 | Transfert interrompu | Fichier temporaire géré |
-| STORE-06 | Vérification SHA-256 incorrecte | Fichier non publié |
+| STORE-07 | Réception d'un dossier | Sous-dossiers conservés dans Download/Toolé |
 
 ## 7. Tests de sécurité
 
 - Vérifier TLS 1.3.
 - Vérifier la validation de l'identité.
-- Vérifier le changement d'empreinte.
+- Vérifier le changement d'empreinte : envoi bloqué, puis rétabli seulement après « Faire confiance à nouveau ».
 - Vérifier le blocage d'une identité non reconnue selon la politique retenue.
 - Vérifier que les clés ne sont pas présentes dans les logs.
 - Vérifier l'absence de secrets dans les sauvegardes.
@@ -97,24 +102,22 @@ Vérifier :
 | LIFE-01 | Écran verrouillé | Comportement conforme au service actif |
 | LIFE-02 | Passage en arrière-plan | Transfert maintenu si autorisé |
 | LIFE-03 | Retour au premier plan | État actualisé |
-| LIFE-04 | Application tuée | Transfert marqué interrompu au redémarrage |
+| LIFE-04 | Application tuée | Transfert marqué « Échec » au redémarrage, reprise possible |
 | LIFE-05 | Changement Wi-Fi | Découverte relancée |
 | LIFE-06 | Notifications refusées | Réception possible lorsque l'application est ouverte |
 | LIFE-07 | Option Rester visible | Notification persistante et réception en arrière-plan selon les règles Android |
 
 ## 9. Tests de reprise
 
-La reprise automatique n'est pas prévue.
+La reprise est manuelle. Tester :
 
-Tester :
-- interruption ;
-- conservation du fichier partiel ;
-- redémarrage ;
-- renvoi manuel du même fichier ;
-- vérification de l'identité du fichier ;
-- validation finale.
-
-Ne pas considérer une reprise comme valide si le fichier source a changé.
+| ID | Test | Résultat attendu |
+|---|---|---|
+| RES-01 | Coupure puis « Reprendre » | Reprise à l'octet d'arrêt, fichier final identique |
+| RES-02 | Lot dont certains fichiers sont arrivés | Aucun doublon `nom (1)` |
+| RES-03 | Reprise après redémarrage de l'application | Liste des fichiers envoyés conservée |
+| RES-04 | Fichier source modifié | Le fichier repart de zéro |
+| RES-05 | Annulation explicite | Fichier partiel supprimé |
 
 ## 10. Tests de compatibilité
 
@@ -147,7 +150,7 @@ La V1 est acceptable lorsque :
 - les fichiers volumineux sont correctement traités ;
 - les fichiers incomplets ne sont jamais publiés ;
 - les erreurs sont correctement présentées ;
-- les trois transferts simultanés maximum sont respectés ;
+- la limite de trois envois simultanés est respectée ;
 - les tests de sécurité sont validés ;
 - les tests de cycle de vie sont validés ;
 - aucune régression du protocole Desktop n'est constatée.
