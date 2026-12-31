@@ -4,6 +4,8 @@
 
 Toolé est une application de transfert de fichiers entre appareils connectés au même réseau local.
 
+La V1 mobile concerne Android uniquement. L'application est une interface au-dessus du moteur Rust `core/`, partagé avec le desktop : elle ne réécrit ni le réseau, ni la sécurité, ni la reprise.
+
 L'objectif de la version Android est de permettre aux utilisateurs de transférer des fichiers entre :
 
 - un téléphone Android et un autre téléphone Android ;
@@ -45,12 +47,13 @@ Ces choix doivent rester compatibles avec les implémentations et dépendances r
 
 ## Navigation
 
-L'application possède quatre destinations principales :
+L'application possède trois onglets :
 
 1. Accueil
 2. Transferts
 3. Historique
-4. Paramètres
+
+Les Paramètres s'ouvrent par l'icône située en haut à droite.
 
 La navigation principale utilise des icônes sans libellés visibles, conformément à la direction visuelle retenue.
 
@@ -78,8 +81,8 @@ La navigation principale utilise des icônes sans libellés visibles, conformém
 
 ## Maquettes
 
-Les maquettes de référence sont disponibles dans le fichier Figma :
+La maquette de référence est `docs/maquettes-toole.html`. Elle constitue la référence visuelle. Les documents de cette section définissent les comportements et contraintes techniques associés.
 
-Toolé Android — V1 UX/UI.
+## Compatibilité avec le desktop
 
-Les maquettes constituent la référence visuelle. Les documents de cette section définissent les comportements et contraintes techniques associés.
+La version desktop publiée v2.1.3 utilise un ancien protocole de transfert, incompatible avec le moteur actuel. Une nouvelle version desktop doit être publiée avant ou en même temps que la version Android.

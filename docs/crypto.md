@@ -24,7 +24,13 @@ Le transfert utilise **QUIC via Quinn**. QUIC intègre **TLS 1.3 nativement** :
 1. Un pair agit comme **serveur QUIC** (écoute sur le port 58200)
 2. L'autre pair initie une **connexion QUIC** (handshake TLS 1.3 automatique)
 3. Aucune intervention utilisateur requise pour le chiffrement
-4. Les certificats sont auto-signés et générés à la volée (unique par session)
+4. Le certificat est auto-signé (ECDSA P-256), généré au premier lancement puis conservé avec sa clé dans le dossier de données de l'application
+
+### Empreintes (confiance au premier contact)
+
+- Au premier envoi vers un appareil, l'émetteur mémorise l'empreinte de son certificat dans `pins.json`.
+- Aux envois suivants, une empreinte différente fait échouer la connexion.
+- Seul le récepteur est authentifié : il ne vérifie pas l'identité de l'émetteur, d'où l'acceptation explicite de chaque demande.
 
 ### Vérification d'intégrité
 
@@ -42,8 +48,8 @@ Le transfert utilise **QUIC via Quinn**. QUIC intègre **TLS 1.3 nativement** :
 | Interception passive (écoute) | QUIC + TLS 1.3 | ✅ Fort |
 | Modification d'un paquet | QUIC (authentification paquet) | ✅ Fort |
 | Modification d'un fichier | QUIC/TLS 1.3 (intégrité paquet) | ✅ Fort |
-| Connexion non autorisée | TLS 1.3 + réseau local | ✅ Fort |
-| MITM actif | TLS 1.3 | ✅ Fort |
+| Connexion non autorisée | Acceptation explicite par le destinataire | Partiel (émetteur non authentifié) |
+| MITM actif | TLS 1.3 + empreinte mémorisée | Partiel (pas au premier contact) |
 | Corruption réseau | QUIC (contrôle congestion + renvoi automatique) | ✅ Fort |
 | Reverse du fichier reçu sur disque | ❌ Non traité (hors scope V1) | — |
 
@@ -53,7 +59,7 @@ Le transfert utilise **QUIC via Quinn**. QUIC intègre **TLS 1.3 nativement** :
 
 - Les fichiers reçus sont stockés en clair sur le disque (pas de chiffrement au repos)
 - Pas de révocation de certificat
-- Pas de validation d'empreinte par l'utilisateur (TLS automatique via QUIC)
+- L'empreinte est mémorisée automatiquement, sans validation par l'utilisateur
 - Les certificats auto-signés suffisent pour un réseau local de confiance
 
 ---

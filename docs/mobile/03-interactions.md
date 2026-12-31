@@ -26,13 +26,15 @@ Lorsqu'un appareil répond :
 - afficher son adresse IP ;
 - actualiser son état.
 
-Un appareil expire après 9 secondes sans réponse.
+Un appareil détecté expire après 9 secondes sans réponse.
 
-L'utilisateur peut relancer manuellement la découverte.
+La recherche est automatique et continue : un message est envoyé à tout le réseau toutes les 3 secondes. « Actualiser » permet de la relancer. Il n'y a pas de scan du sous-réseau.
 
-Si le broadcast est bloqué, l'application peut proposer un scan du sous-réseau IPv4, limité à 254 adresses.
+Si la recherche s'arrête sur une erreur, le pont Rust la relance après 1 s, 2 s, 4 s, puis au plus toutes les 30 s. Il la relance aussi à chaque changement de Wi-Fi, et surveille le récepteur de la même façon.
 
-Le scan doit être explicite et ne pas bloquer l'interface.
+À chaque relance, les appareils détectés sont retirés de la liste et ceux ajoutés par IP sont conservés.
+
+Rien n'est affiché pendant une relance courte ; un message apparaît après plusieurs échecs.
 
 L'ajout manuel d'une adresse IP reste disponible.
 
@@ -51,7 +53,7 @@ Une action permet de vider la liste.
 
 La sélection d'un dossier doit préserver les chemins relatifs de ses fichiers.
 
-Les dossiers vides ne sont pas transmis comme éléments recréables.
+Les dossiers vides sont transmis. Android ne les recrée pas à la réception.
 
 ## 4. Sélection des destinataires
 
@@ -77,9 +79,7 @@ Au déclenchement de l'envoi :
 
 Chaque destinataire reçoit une transmission indépendante.
 
-La limite globale est de trois transferts simultanés.
-
-Les transferts supplémentaires doivent attendre une place disponible.
+Le pont mobile limite les envois à trois en même temps ; les suivants attendent une place. Une réception acceptée n'attend jamais. Le moteur, lui, limite à trois les demandes en attente et à deux les fichiers envoyés en parallèle par envoi.
 
 ## 6. Demande entrante
 
@@ -137,23 +137,23 @@ Le système doit :
 En cas de perte de connexion :
 
 - détecter l'interruption ;
-- conserver le fichier partiel en zone temporaire ;
-- marquer le transfert comme interrompu ;
+- conserver le fichier partiel (`.part` et `.part.meta`) dans la zone privée ;
+- enregistrer le transfert en « Échec », avec reprise possible ;
 - informer l'utilisateur.
 
-Si l'application est tuée pendant un transfert, l'état doit être marqué « Interrompu au redémarrage » au prochain lancement.
+Si l'application est tuée pendant un transfert, le transfert est marqué « Échec » au prochain lancement.
 
-Aucun fichier partiel ne doit être considéré comme terminé.
+Aucun fichier partiel n'est considéré comme terminé.
 
-## 10. Reprise manuelle
+## 10. Reprise
 
-La V1 ne réalise aucune reprise automatique.
+La reprise est déclenchée par l'utilisateur avec « Reprendre ».
 
-L'utilisateur peut renvoyer manuellement le même fichier.
+1. Le pont a enregistré chaque fichier déjà arrivé (`transfert_file_done`). Cette liste survit au redémarrage.
+2. Il la transmet à `resume_sender` (paramètre `skip`) : ces fichiers ne sont pas renvoyés.
+3. Pour le fichier coupé, le récepteur compare la taille et la date de modification. Si elles sont identiques, il indique la position où reprendre ; sinon le fichier repart de zéro.
 
-Le mécanisme de reprise doit vérifier l'identité du fichier source et l'état du fichier partiel.
-
-La validation exacte doit être définie dans le protocole commun Desktop/Android.
+Après une annulation explicite, le fichier partiel est supprimé.
 
 ## 11. Historique
 
